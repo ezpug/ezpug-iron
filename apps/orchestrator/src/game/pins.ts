@@ -12,9 +12,9 @@
  * `Record<string, string>`, and the platform never reads them by name.
  */
 export const GAME_PINS = {
-  counterStrikeSharp: '1.0.378',
+  counterStrikeSharp: '1.0.381',
   metamod: '2.0.0-git1483',
-  multiAddonManager: '1.7.3',
+  multiAddonManager: '1.7.5',
   matchzy: '1.4.32-ezpug.1',
 } as const
 
