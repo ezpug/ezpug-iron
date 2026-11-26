@@ -3,7 +3,6 @@ using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Core.Attributes.Registration;
 using CounterStrikeSharp.API.Modules.Commands;
-using CounterStrikeSharp.API.Modules.Cvars;
 using EZPug.Sdk;
 using EZPug.Sdk.Hosting;
 using EZPug.Sdk.Protocol;
@@ -88,11 +87,7 @@ public sealed class CorePlugin : BasePlugin
             {
                 Url = sidecar.LinkUrl,
                 Token = sidecar.Token,
-                // CounterStrikeSharp 1.0.381 marks the untyped ConVar obsolete in favour of ConVar<T>; the
-                // hostname is read once as a string, so the untyped lookup stays (CS2 1.42.0.1 hotfix).
-#pragma warning disable CS0618
-                Hello = HelloFactsBuilder.Build(_catalog, ConVar.Find("hostname")?.StringValue ?? "", hud: hudAddon is not null),
-#pragma warning restore CS0618
+                Hello = HelloFactsBuilder.Build(_catalog, EngineCvars.Find("hostname")?.ValueAsString ?? "", hud: hudAddon is not null),
                 Status = () => _runtime?.Status() ?? new LinkStatus(LinkServerState.Booting, _world.Map, 0, null),
                 Clock = new SystemClock(),
                 Buffer = _buffer,
