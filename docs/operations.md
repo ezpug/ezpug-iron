@@ -341,6 +341,16 @@ says the tag's version, builds the zip in upstream's layout (`MatchZy-<version>/
 `pause` rows), `pnpm dathost:image` and `./scripts/deploy.sh`. Upstream's own `Release`
 and stale-issue workflows are disabled on the fork.
 
+**A release between rebases** (`ezpug.2`, …) is a fast-forward of `ezpug`, not a rewrite:
+the change as its own `ezpug: …` commit, then `ezpug: release <version>` moving
+`ModuleVersion`, pushed without force, then the tag. A rebase folds the release commits back
+into the last one. The fork builds against the CounterStrikeSharp.API the image ships
+(1.0.381, `net10.0`, since `ezpug.2`) with obsolete APIs as build errors (`CS0612`, `CS0618`,
+`CS0619`), so an API CounterStrikeSharp is about to delete fails the fork's build, not a
+server's load. When a CounterStrikeSharp bump obsoletes something the fork uses, the next
+fork release moves its reference to that version and migrates. Until then the release
+binary keeps working on the newer runtime.
+
 **Rebasing onto a new upstream release.** Work in the reference clone, whose `ezpug`
 remote is the fork:
 
