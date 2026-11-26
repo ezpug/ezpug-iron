@@ -145,10 +145,36 @@ export function withMetamodLoader(gameinfo) {
  */
 export const ASLEEP_PLUGIN_LOADER = 'addons/metamod/multiaddonmanager.vdf'
 
+/**
+ * What `--check` exits with when it could not look at all — no image, an image
+ * of other pins, no account, no template id, the vendor down — as opposed to
+ * 1, "the template disagrees". `pnpm game:follow` reads the difference: "I
+ * cannot check" is never "somebody's hand is on the template".
+ */
+export const CHECK_UNABLE_EXIT = 3
+
+/**
+ * **The kinds of a `--check` finding**, carried beside each problem in
+ * `--json`'s `findings`, so a caller can tell a hand from what a refresh puts
+ * right without parsing a sentence:
+ *
+ * - `hand`: the template is not what the last push left there — no manifest, a
+ *   file whose size is not the manifest's or that is gone, a setting moved,
+ *   MultiAddonManager's loader file on it, not our template at all (#13).
+ * - `pins`: the manifest says other pins than `docker/cs2/Dockerfile`.
+ * - `stale`: as last pushed, from other bytes than these artifacts (another
+ *   commit's plugins, a file this tree adds).
+ * - `game`: `gameinfo.gi` is not the game's own file of today with the loader
+ *   line — a CS2 update moves it underneath, and a refresh puts it right.
+ * - `aside`: not about the template (a scratch server left behind).
+ */
+export const FINDING_KINDS = ['hand', 'pins', 'stale', 'game', 'aside']
+
 const HELP = `dathost-image — build or refresh the Dathost template server (PRD-02 T18)
 
   (no verb)            create or refresh the template from the CS2 image's artifacts
-  --check              verify the template against this tree and docs/pins.md's homes
+  --check              verify the template against this tree and docs/pins.md's homes;
+                       exit 0 green, 1 the template disagrees, ${CHECK_UNABLE_EXIT} could not check
   --dry-run            print the plan and touch nothing
 
   --tree <dir>         use this artifact tree instead of extracting one from the image
@@ -263,10 +289,12 @@ function extractTree(image, say) {
     encoding: 'utf8',
   })
   if (inspect.status !== 0) {
-    throw new Error(
+    const error = new Error(
       `the image ${image} is not on this box — build it with \`pnpm cs2:build\`, or point ` +
         '`--tree` at an artifact tree that already exists',
     )
+    error.code = 'no-image'
+    throw error
   }
   const imageId = inspect.stdout.trim().replace(/^sha256:/, '')
   const cache = join(repo, '.cache/dathost-image')
@@ -660,12 +688,32 @@ export async function main(options = {}) {
   const dryRun = flags.get('dry-run') === 'true'
   const verb = check ? 'check' : dryRun ? 'dry-run' : 'build'
   const problems = []
-  const result = { ok: true, verb, problems }
+  const findings = []
+  const result = { ok: true, verb, problems, ...(check && { findings, unable: null }) }
+  /** A problem `--check` found on the template, with its kind ({@link FINDING_KINDS}). */
+  const find = (kind, problem) => {
+    problems.push(problem)
+    findings.push({ kind, problem })
+  }
+  /**
+   * A problem that kept the verb from looking at all. Under `--check` it is
+   * `unable` and exit {@link CHECK_UNABLE_EXIT}; a build or a dry run cannot
+   * go on either, and says so as before.
+   */
+  const cannot = (code, reason) => {
+    problems.push(reason)
+    if (check && result.unable === null) result.unable = { code, reason }
+  }
 
   const finish = () => {
     result.ok = problems.length === 0
     if (json) out(`${JSON.stringify(result, null, 2)}\n`)
-    else for (const problem of problems) err(`\x1b[31m[dathost-image] problem:\x1b[0m ${problem}\n`)
+    else {
+      if (result.unable)
+        err(`\x1b[33m[dathost-image] cannot check:\x1b[0m ${result.unable.reason}\n`)
+      for (const problem of problems) err(`\x1b[31m[dathost-image] problem:\x1b[0m ${problem}\n`)
+    }
+    if (result.unable) return CHECK_UNABLE_EXIT
     return result.ok ? 0 : 1
   }
 
@@ -673,7 +721,8 @@ export async function main(options = {}) {
     const email = env.EZPUG_IRON_DATHOST_EMAIL ?? env.EZPUG_DATHOST_EMAIL ?? ''
     const password = env.EZPUG_IRON_DATHOST_PASSWORD ?? env.EZPUG_DATHOST_PASSWORD ?? ''
     if (!email || !password) {
-      problems.push(
+      cannot(
+        'no-account',
         'no Dathost account: set EZPUG_IRON_DATHOST_EMAIL and EZPUG_IRON_DATHOST_PASSWORD ' +
           '(the password is read from the environment only, never from a flag)',
       )
@@ -706,11 +755,19 @@ export async function main(options = {}) {
     let tree
     if (flags.has('tree')) {
       const dir = resolve(process.cwd(), flags.get('tree'))
-      if (!existsSync(dir)) throw new Error(`--tree ${dir} does not exist`)
+      if (!existsSync(dir)) {
+        cannot('no-tree', `--tree ${dir} does not exist`)
+        return finish()
+      }
       tree = { dir, image: `${image} (via --tree)`, imageId: null }
       say(`artifacts: ${dir} (--tree)`)
     } else {
-      tree = extractTree(image, say)
+      try {
+        tree = extractTree(image, say)
+      } catch (error) {
+        cannot(error.code ?? 'image', error instanceof Error ? error.message : String(error))
+        return finish()
+      }
     }
 
     const pins = readPins(readFileSync(join(repo, 'docker/cs2/Dockerfile'), 'utf8'))
@@ -719,7 +776,10 @@ export async function main(options = {}) {
     // compiled against, so an image built before a bump is caught here rather
     // than by a server booting with half its plugins missing.
     if (build && pins.counterstrikesharp && build.counterStrikeSharp !== pins.counterstrikesharp) {
-      problems.push(
+      // Under --check that is the artifacts on this box being another tree's,
+      // not the template disagreeing: nothing was compared yet.
+      cannot(
+        'image-not-tree',
         `the artifacts were built against CounterStrikeSharp ${build.counterStrikeSharp} but ` +
           `docker/cs2/Dockerfile pins ${pins.counterstrikesharp} — rebuild with \`pnpm cs2:build\``,
       )
@@ -747,7 +807,8 @@ export async function main(options = {}) {
     if (templateId) {
       server = await client.getServer(templateId)
       if (server === null) {
-        problems.push(
+        find(
+          'hand',
           `no server ${templateId} on this account — either the id is stale or it was ` +
             'deleted; drop EZPUG_IRON_DATHOST_TEMPLATE_SERVER_ID to build a new template',
         )
@@ -755,12 +816,13 @@ export async function main(options = {}) {
       }
       const refusal = templateRefusal(server, { adopt: flags.get('adopt') === 'true' })
       if (refusal !== null) {
-        problems.push(refusal)
+        find('hand', refusal)
         return finish()
       }
       say(`template: ${server.id} "${server.name}" in ${server.location}`)
     } else if (check) {
-      problems.push(
+      cannot(
+        'no-template',
         'nothing to check: EZPUG_IRON_DATHOST_TEMPLATE_SERVER_ID is unset and no --template ' +
           'was given',
       )
@@ -864,7 +926,8 @@ export async function main(options = {}) {
     if (gameinfoIsOurs && !dryRun)
       stockGameinfo = await readStockGameinfo(client, {
         location: server.location ?? location,
-        problems,
+        // A scratch server left behind is worth a line, and says nothing of the template.
+        problems: { push: problem => find('aside', problem) },
       })
     const wantedGameinfo = stockGameinfo === null ? null : withMetamodLoader(stockGameinfo)
     /** The template's file is not the game's own plus the loader line. */
@@ -901,41 +964,65 @@ export async function main(options = {}) {
 
     // ── --check ────────────────────────────────────────────────────────────
     if (check) {
-      if (!remoteManifest) problems.push(`the template carries no ${IMAGE_MANIFEST_PATH}`)
+      result.template = {
+        pins: remoteManifest?.pins ?? null,
+        revision: remoteManifest?.revision ?? null,
+      }
+      if (!remoteManifest) find('hand', `the template carries no ${IMAGE_MANIFEST_PATH}`)
       else {
         for (const [what, expected] of Object.entries(pins)) {
           const actual = remoteManifest.pins?.[what]
           if (actual !== expected)
-            problems.push(
+            find(
+              'pins',
               `the template carries ${what} ${actual ?? 'nothing'}, docker/cs2/Dockerfile ` +
                 `pins ${expected} (docs/pins.md)`,
             )
         }
         if (build && remoteManifest.revision !== build.commit)
-          problems.push(
+          find(
+            'stale',
             `the template was built from ${remoteManifest.revision}, this tree is ${build.commit}`,
           )
         if (listingUsable)
           for (const path of Object.keys(remoteManifest.files ?? {}))
-            if (!listed.has(path)) problems.push(`${path} is in the manifest but not on the server`)
+            if (!listed.has(path)) find('hand', `${path} is in the manifest but not on the server`)
+      }
+      // A file differs from this tree either because somebody's hand changed
+      // it on the server (the listing's size is not what the manifest
+      // recorded, or there is no manifest to trust) or because the last push
+      // carried other bytes than these artifacts do (the manifest and the
+      // server agree, and the tree moved). Only the first is a hand.
+      const handled = file => {
+        const recorded = remoteManifest?.files?.[file.path]
+        if (!remoteManifest) return true
+        if (!recorded || !listingUsable) return false
+        return listed.get(file.path) !== recorded.size
       }
       // Every stale file named would be 500 lines the day the manifest is
       // missing; ten and a count is what an operator can act on.
-      for (const file of uploads.slice(0, 10))
-        problems.push(`${file.path} on the template is not this tree's file`)
-      if (uploads.length > 10)
-        problems.push(`…and ${uploads.length - 10} more files that are not this tree's`)
-      for (const line of drift) problems.push(`settings: ${line}`)
+      for (const [kind, group] of [
+        ['hand', uploads.filter(handled)],
+        ['stale', uploads.filter(file => !handled(file))],
+      ]) {
+        for (const file of group.slice(0, 10))
+          find(kind, `${file.path} on the template is not this tree's file`)
+        if (group.length > 10)
+          find(kind, `…and ${group.length - 10} more files that are not this tree's`)
+      }
+      for (const line of drift) find('hand', `settings: ${line}`)
       if (gameinfoNeedsLoader)
-        problems.push(`${GAMEINFO_PATH} has no Metamod loader line — no plugin would load`)
+        find('game', `${GAMEINFO_PATH} has no Metamod loader line — no plugin would load`)
       else if (gameinfoMoved)
-        problems.push(
+        find(
+          'game',
           `${GAMEINFO_PATH} on the template is not the game's own file with Metamod's loader ` +
             'line: a CS2 update at Dathost changed the file underneath, and a clone may not ' +
             'boot — re-run `pnpm dathost:image`',
         )
       if (listed.has(ASLEEP_PLUGIN_LOADER))
-        problems.push(
+        find(
+          'hand',
           `${ASLEEP_PLUGIN_LOADER} is on the template, so every clone loads MultiAddonManager ` +
             'at boot — delete it in the control panel (docs/hud.md)',
         )
@@ -1041,7 +1128,9 @@ export async function main(options = {}) {
     say(`EZPUG_IRON_DATHOST_TEMPLATE_SERVER_ID=${server.id}`)
     return finish()
   } catch (error) {
-    problems.push(error instanceof Error ? error.message : String(error))
+    // Under --check, anything thrown (the vendor down past its retries, an
+    // artifact tree this script refuses) means the template was not compared.
+    cannot(error?.code ?? 'error', error instanceof Error ? error.message : String(error))
     return finish()
   }
 }

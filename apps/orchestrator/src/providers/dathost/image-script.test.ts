@@ -662,9 +662,10 @@ describe('--check', () => {
     expect(JSON.stringify(summary().problems)).toContain('no Metamod loader line')
   })
 
-  it('has nothing to check without a template id', async () => {
-    expect(await run(['--tree', tree, '--check', '--json'])).toBe(1)
+  it('has nothing to check without a template id, and says it could not check (exit 3)', async () => {
+    expect(await run(['--tree', tree, '--check', '--json'])).toBe(3)
     expect(JSON.stringify(summary().problems)).toContain('nothing to check')
+    expect(summary().unable).toMatchObject({ code: 'no-template' })
   })
 
   it('puts the drift right when it is asked to build', async () => {
@@ -678,5 +679,112 @@ describe('--check', () => {
     expect(await run(['--tree', tree, '--template', id, '--check', '--json'])).toBe(0)
     const cs2 = fake.server(id)?.raw.cs2_settings as Record<string, unknown>
     expect(cs2.steam_game_server_login_token).toBe('')
+  })
+})
+
+/**
+ * **`--check` says which kind of red it is** (2026-11-26). `pnpm game:follow`
+ * reads the `--json` before it pushes onto the template, and once took "the
+ * image is not on this box" for "somebody's hand is on the template": a check
+ * that could not look exits 3 with `unable`, and every problem it does find
+ * carries a kind, so a hand (#13) is told apart from what a refresh puts right.
+ */
+describe('--check, by kind', () => {
+  type Finding = { kind: string; problem: string }
+  const findings = () => summary().findings as Finding[]
+  const kinds = () => [...new Set(findings().map(finding => finding.kind))].sort()
+
+  it('exits 3, unable, without an account, and touches nothing', async () => {
+    const before = fake.calls.length
+    const code = await run(['--tree', tree, '--template', 'x', '--check', '--json'], {
+      EZPUG_IRON_DATHOST_EMAIL: undefined,
+      EZPUG_IRON_DATHOST_PASSWORD: undefined,
+    })
+    expect(code).toBe(3)
+    expect(summary().unable).toMatchObject({ code: 'no-account' })
+    expect(fake.calls.length).toBe(before)
+    // A build without an account is still the plain refusal it was.
+    expect(await run(['--tree', tree, '--json'], { EZPUG_IRON_DATHOST_EMAIL: undefined })).toBe(1)
+  })
+
+  it('exits 3, unable, for an artifact tree that is not there', async () => {
+    const id = await build()
+    expect(await run(['--tree', join(tree, 'gone'), '--template', id, '--check', '--json'])).toBe(3)
+    expect(summary().unable).toMatchObject({ code: 'no-tree' })
+  })
+
+  it('exits 3, unable, when the artifacts on this box are another tree’s pins, before asking the vendor', async () => {
+    const id = await build()
+    writeFileSync(
+      join(tree, 'addons/counterstrikesharp/plugins/EZPug.Core/build.json'),
+      `${JSON.stringify({ sdk: '0.1.0', core: '0.1.0', counterStrikeSharp: '1.0.1', commit: 'old' })}\n`,
+    )
+    const before = fake.calls.length
+    expect(await run(['--tree', tree, '--template', id, '--check', '--json'])).toBe(3)
+    expect(summary().unable).toMatchObject({ code: 'image-not-tree' })
+    expect(fake.calls.length).toBe(before)
+  })
+
+  it('exits 3, unable, when the vendor does not answer', async () => {
+    const id = await build()
+    fake.setFaults({ status: { code: 500, times: 50 } })
+    expect(await run(['--tree', tree, '--template', id, '--check', '--json'])).toBe(3)
+    expect(summary().unable).toMatchObject({ code: 'error' })
+  })
+
+  it('is green with no findings, and names the template’s pins', async () => {
+    const id = await build()
+    expect(await run(['--tree', tree, '--template', id, '--check', '--json'])).toBe(0)
+    expect(summary()).toMatchObject({ findings: [], unable: null })
+    expect((summary().template as { pins: Record<string, string> }).pins.counterstrikesharp).toBe(
+      CSS_PIN,
+    )
+  })
+
+  it('calls a file edited on the server a hand', async () => {
+    const id = await build()
+    await putFile(id, 'addons/metamod/metaplugins.ini', '; edited on the box\n')
+    expect(await run(['--tree', tree, '--template', id, '--check', '--json'])).toBe(1)
+    expect(findings()).toContainEqual({
+      kind: 'hand',
+      problem: "addons/metamod/metaplugins.ini on the template is not this tree's file",
+    })
+  })
+
+  it('calls a tree that moved since the push stale, not a hand', async () => {
+    const id = await build()
+    // Another commit's plugin: the template is exactly as last pushed.
+    writeFileSync(
+      join(tree, 'addons/counterstrikesharp/plugins/EZPug.Core/EZPug.Core.dll'),
+      'the core plugin, one commit later',
+    )
+    expect(await run(['--tree', tree, '--template', id, '--check', '--json'])).toBe(1)
+    expect(kinds()).toEqual(['stale'])
+  })
+
+  it('calls another pin in the manifest pins, and a setting moved a hand', async () => {
+    const id = await build()
+    const manifest = JSON.parse(fake.server(id)?.files.get(script.IMAGE_MANIFEST_PATH) as string)
+    manifest.pins.matchzy = '0.8.14'
+    await putFile(id, script.IMAGE_MANIFEST_PATH, JSON.stringify(manifest))
+    expect(await run(['--tree', tree, '--template', id, '--check', '--json'])).toBe(1)
+    expect(kinds()).toContain('pins')
+    expect((summary().template as { pins: Record<string, string> }).pins.matchzy).toBe('0.8.14')
+
+    await vendor('PUT', `/game-servers/${id}`, { deletion_protection: 'false' })
+    expect(await run(['--tree', tree, '--template', id, '--check', '--json'])).toBe(1)
+    expect(findings()).toContainEqual({
+      kind: 'hand',
+      problem: 'settings: deletion_protection is off',
+    })
+  })
+
+  it('calls a gameinfo.gi a game update moved underneath game, not a hand', async () => {
+    const BEFORE = 'GameInfo\n{\n\tFileSystem\n\t{\n\t\tGame_LowViolence\tcsgo_lv\n\t}\n}\n'
+    fake.setGameFiles({ 'gameinfo.gi': BEFORE })
+    const id = await build()
+    fake.setGameFiles({ 'gameinfo.gi': BEFORE.replace('FileSystem', 'FileSystem // 1.42.0.1') })
+    expect(await run(['--tree', tree, '--template', id, '--check', '--json'])).toBe(1)
+    expect(kinds()).toEqual(['game'])
   })
 })
