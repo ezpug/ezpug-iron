@@ -1,4 +1,7 @@
 import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
@@ -32,6 +35,7 @@ type DrillModule = {
   nextPatch: (version: string) => string
   homeReadingScripts: (root: string) => string[]
   pinReadingTests: (root: string) => string[]
+  sweepDeadCopies: (dir?: string) => string[]
 }
 type FollowModule = {
   planHomes: (tree: Tree, bumps: Bump[], options: { day: string }) => Home[]
@@ -56,6 +60,21 @@ const pinCell = (markdown: string, what: string): string | undefined =>
     ?.split(' | ')[1]
 
 describe.skipIf(drilled)('the pin drill', () => {
+  it('sweeps the copy a killed drill left behind, and never a running one’s', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ezpug-iron-sweep-'))
+    try {
+      // A pid above the kernel's ceiling (2^22) is never alive.
+      const dead = 'ezpug-iron-pin-drill-4194305-abc123'
+      const alive = `ezpug-iron-pin-drill-${process.pid}-def456`
+      for (const name of [dead, alive, 'unrelated']) mkdirSync(join(dir, name))
+      expect(drill.sweepDeadCopies(dir)).toEqual([dead])
+      expect(existsSync(join(dir, alive))).toBe(true)
+      expect(existsSync(join(dir, 'unrelated'))).toBe(true)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('takes the next patch of a pin', () => {
     expect(drill.nextPatch('1.0.381')).toBe('1.0.382')
     expect(drill.nextPatch('1.7')).toBe('1.7.1')

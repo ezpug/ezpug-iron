@@ -60,6 +60,32 @@ const TEST_ROOTS = ['apps', 'packages', 'scripts', 'gamemode-kit', 'gamemodes', 
 /** The day a drilled row is stamped with: a constant, so the drill never reads a clock. */
 const DRILL_DAY = '2000-01-01'
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'bin', 'obj', '.turbo', '__fixtures__'])
+/** A copy's directory names the drill that made it: `ezpug-iron-pin-drill-<pid>-XXXXXX`. */
+const COPY_PREFIX = 'ezpug-iron-pin-drill-'
+
+/**
+ * The copies of drills that died before their `finally` (a verify stopped
+ * mid-run kills the test that spawned it): each is ~40 MB, and its name says
+ * whose it was. A live pid's copy is somebody's running drill and stays.
+ */
+export function sweepDeadCopies(dir = tmpdir()) {
+  const swept = []
+  for (const name of readdirSync(dir)) {
+    const pid = Number(
+      name.startsWith(COPY_PREFIX) ? name.slice(COPY_PREFIX.length).split('-')[0] : NaN,
+    )
+    if (!Number.isInteger(pid) || pid <= 0) continue
+    try {
+      process.kill(pid, 0)
+      continue // alive
+    } catch (error) {
+      if (error.code !== 'ESRCH') continue
+    }
+    rmSync(join(dir, name), { recursive: true, force: true })
+    swept.push(name)
+  }
+  return swept
+}
 
 /** The four texts `planHomes` reads, from a tree rooted at `root`. */
 export function readTree(root) {
@@ -235,7 +261,8 @@ export function runDrill({ root = repo, keep = false, say = () => {} } = {}) {
   const homes = planHomes(tree, bumps, { day: DRILL_DAY, proof: 'the pin drill, never committed' })
   const moved = homes.filter(home => home.before !== home.after).map(home => home.path)
   const tests = pinReadingTests(root)
-  const scratch = mkdtempSync(join(tmpdir(), 'ezpug-iron-pin-drill-'))
+  sweepDeadCopies()
+  const scratch = mkdtempSync(join(tmpdir(), `${COPY_PREFIX}${process.pid}-`))
   const report = {
     ok: false,
     bumps: bumps.map(({ spec, from, to }) => ({ spec, from, to })),
