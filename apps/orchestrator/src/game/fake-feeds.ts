@@ -1,6 +1,7 @@
 import type { Clock } from '@ezpug/core'
 import { Hono } from 'hono'
 import type { FetchLike } from './feeds'
+import { GAME_PINS } from './pins'
 
 /**
  * **The scripted world the watcher reads in a test** (PRD-10 T2): Valve's
@@ -31,7 +32,11 @@ export interface FakeFeedsOptions {
   build?: string
   /** Steam's buildid the mirror reports. Default {@link FAKE_FEEDS_STEAM_BUILD_ID}. */
   steamBuildId?: string
-  /** The Metamod build the drop names. Default `2.0.0-git1483`. */
+  /**
+   * The Metamod build the drop names. Default the pin, `GAME_PINS.metamod`:
+   * nothing is news until a test makes it so, whatever a bump has pinned
+   * (`pnpm pins:drill`).
+   */
   metamod?: string
   /** The latest release per `owner/repo`. */
   releases?: Record<string, FakeRelease>
@@ -82,7 +87,7 @@ export function createFakeFeeds(options: FakeFeedsOptions): FakeFeeds {
     build: options.build ?? FAKE_FEEDS_BUILD,
     steamBuildId: options.steamBuildId ?? FAKE_FEEDS_STEAM_BUILD_ID,
     steamUpdatedAt: Math.floor(clock.now() / 1000),
-    metamod: options.metamod ?? '2.0.0-git1483',
+    metamod: options.metamod ?? GAME_PINS.metamod,
     releases: new Map(Object.entries(options.releases ?? {})),
     /** Every release each repository was given, for the by-tag read. */
     history: new Map(Object.entries(options.releases ?? {}).map(([repo, r]) => [repo, [r]])),

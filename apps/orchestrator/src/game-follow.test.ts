@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest'
  * versions and notes against the real release JSON of 1.0.375, 1.0.376,
  * 1.0.378, MultiAddonManager 1.6.1 / 1.6.2 / 1.7 / 1.7.1 and the MatchZy
  * fork's tag (`scripts/__fixtures__/game-follow/`), the Metamod pair, the
- * homes rewritten on this very tree, the refusals by name with the tree left
+ * homes rewritten on a frozen copy of them, the refusals by name with the tree left
  * at the last commit, a dry run that is byte-stable and touches nothing, and
  * `--auto` under `off` and `patch`. The real run is the progress line's.
  */
@@ -139,33 +139,24 @@ const fictional = (tag: string, body: string, name = tag): Release => ({
 const home = (homes: Home[], path: string): Home => homes.find(h => h.path === path) as Home
 const arg = (dockerfile: string, name: string): string | undefined =>
   dockerfile.match(new RegExp(`^ARG ${name}=(\\S+)$`, 'm'))?.[1]
-/** The sha of MultiAddonManager 1.7's steamrt3 artifact, as the Dockerfile carried it. */
-const MAM_17_SHA = 'eade247041c48c502a1c2c12db817ceb2a2310f88c2164ff82d90dfe7714a461'
-
 /**
- * The tree as it is, read once, with MultiAddonManager held at 1.7 whatever
- * the tree pins today: the homes a bump writes, in the shape they had before
- * the verb's first real run moved them (2026-10-24). So these tests mean the
- * same thing before and after any later bump of that row.
+ * **The homes, frozen** (`scripts/__fixtures__/game-follow/homes/`): the four
+ * texts `planHomes` reads, byte for byte as they stood at 33ebc74 (2026-10-24,
+ * the verb's first commit) — CounterStrikeSharp 1.0.378, Metamod git1483,
+ * MultiAddonManager 1.7, the tree the release fixtures, shas and submodule
+ * below were recorded against. **Never the live tree:** a follow bumps the
+ * live homes and *then* runs this file as its proof, so a test that read them
+ * could never pass it (2026-11-26, the hand bump to 1.0.381 turned it red).
+ * `pnpm pins:drill` (`pins-drill.test.ts`) holds that property on every verify
+ * and is where the live homes are read, version-agnostically.
  */
-const TREE: Tree = (() => {
-  const dockerfile = readFileSync(`${REPO}docker/cs2/Dockerfile`, 'utf8')
-  const mam = arg(dockerfile, 'MULTIADDONMANAGER_VERSION') as string
-  return {
-    dockerfile: dockerfile
-      .replace(/^ARG MULTIADDONMANAGER_VERSION=\S+$/m, 'ARG MULTIADDONMANAGER_VERSION=1.7')
-      .replace(/^ARG MULTIADDONMANAGER_SHA256=\S+$/m, `ARG MULTIADDONMANAGER_SHA256=${MAM_17_SHA}`),
-    props: readFileSync(`${REPO}plugins/Directory.Build.props`, 'utf8'),
-    pinsTs: readFileSync(`${REPO}apps/orchestrator/src/game/pins.ts`, 'utf8').replace(
-      /^(\s+multiAddonManager: )'[^']+',$/m,
-      "$1'1.7',",
-    ),
-    pinsMd: readFileSync(`${REPO}docs/pins.md`, 'utf8').replace(
-      `| MultiAddonManager | \`${mam}\`, \`steamrt3\` |`,
-      '| MultiAddonManager | `1.7`, `steamrt3` |',
-    ),
-  }
-})()
+const FROZEN = `${REPO}scripts/__fixtures__/game-follow/homes/`
+const TREE: Tree = {
+  dockerfile: readFileSync(`${FROZEN}Dockerfile.frozen`, 'utf8'),
+  props: readFileSync(`${FROZEN}Directory.Build.props.frozen`, 'utf8'),
+  pinsTs: readFileSync(`${FROZEN}pins.ts.frozen`, 'utf8'),
+  pinsMd: readFileSync(`${FROZEN}pins.md.frozen`, 'utf8'),
+}
 const PINNED = {
   css: arg(TREE.dockerfile, 'COUNTER_STRIKE_SHARP_VERSION') as string,
   metamod: arg(TREE.dockerfile, 'METAMOD_VERSION') as string,
