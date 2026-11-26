@@ -972,7 +972,11 @@ public sealed class CounterStrikeWorld : IGameWorld
 
     public string? GetCvar(string name)
     {
+        // CounterStrikeSharp 1.0.381 marks the untyped ConVar obsolete in favour of ConVar<T>; a
+        // lookup by name whose type is only known at run time still needs it (CS2 1.42.0.1 hotfix).
+#pragma warning disable CS0618
         var cvar = ConVar.Find(name);
+#pragma warning restore CS0618
         if (cvar is null)
         {
             return null;

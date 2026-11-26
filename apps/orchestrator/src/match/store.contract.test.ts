@@ -225,7 +225,11 @@ async function contract(store: MatchStore, keyId: string): Promise<void> {
   // Whoever wrote a row, wrote its deployment (T21c): the store stamps it,
   // never the caller, and the open listing is that deployment's alone.
   expect(new Set((await store.listOpenServers()).map(row => row.deployment)).size).toBe(1)
-  expect(mine((await store.listLedger({ state: 'released' }, 0, 50)).items)).toEqual([s2.id])
+  // Scoped by this run's match: the shared test database holds other suites'
+  // committed released rows, newer than `at()`, which push ours off any page.
+  expect(mine((await store.listLedger({ state: 'released', matchId: b.id }, 0, 50)).items)).toEqual(
+    [s2.id],
+  )
   expect((await store.listLedger({ matchId: b.id }, 0, 1)).nextOffset).toBe(1)
   // The link's facts (T6): what hello said, the acked seq, the token's use.
   await store.updateServer(s1.id, {
