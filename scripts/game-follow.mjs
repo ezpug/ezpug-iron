@@ -53,7 +53,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseEnv } from 'node:util'
@@ -1758,7 +1758,8 @@ function sh(command, args, options = {}) {
 function realDeps(options) {
   const clock = wallClock
   const say = line => process.stderr.write(`\x1b[35m[game:follow]\x1b[0m ${line}\n`)
-  const envPath = join(repo, options.envFile)
+  // `resolve`, not `join`: an absolute --env-file is that file, never <repo>/<it>.
+  const envPath = resolve(repo, options.envFile)
   const env = readFollowEnv(existsSync(envPath) ? readFileSync(envPath, 'utf8') : '')
   const orchestratorUrl = (
     options.orchestrator ??
