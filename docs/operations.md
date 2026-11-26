@@ -474,6 +474,15 @@ container is usually stopped, so Docker lists it as reclaimable, and other proje
 sits beside it. `/etc/docker/daemon.json` is never edited and dockerd is never restarted,
 because every project on the box would restart with it.
 
+**What these rules never remove: a tagged image.** `docker image prune` without `-a`
+leaves `ghcr.io/ezpug/ezpug-iron/cs2:dev` alone, and so does the box's nightly
+`docker builder prune` (`/etc/cron.d/docker-cache-trim`). An `image prune -a` or a
+`system prune -a` by hand does not: the dev CS2 container is usually gone, so nothing
+uses the image and it goes (it was, before 2026-11-24). Nothing that matters waits on it
+any more — `pnpm game:follow` builds this tree's image when the box has none to check the
+template with ("`pnpm game:follow`", below) — but `pnpm dathost:image` by hand still
+needs `pnpm cs2:build` first.
+
 **The three files.** `compose.prod.yaml` is the stack (its own Postgres and Redis on named
 volumes, the orchestrator published on `172.17.0.1:3431` and nowhere else, no CS2 — nodes
 are elsewhere). `docker/traefik/ezpug-iron.yml` is the front door, installed by the
@@ -773,9 +782,8 @@ pnpm game:follow --auto --env-file .env.production     # the timer's line (below
 
 **The phases, in order**, each printed as it runs: `preflight` (a clean tree), `resolve`
 (the release JSON, the artifact downloaded and its sha held to the release page's digest,
-the Metamod pair), `template-check` (`pnpm dathost:image --check` **before** anything
-moves: a red check now is somebody's hand on the template, like #13, not this bump's
-work), `homes` (the Dockerfile `ARG`s with their shas, `Directory.Build.props`,
+the Metamod pair), `template-check` (`pnpm dathost:image --check --json` **before**
+anything moves, read by kind: below), `homes` (the Dockerfile `ARG`s with their shas, `Directory.Build.props`,
 `GAME_PINS`, the `docs/pins.md` rows rewritten from a template with the release's title
 and date, the row's history kept), `check-pins`, `verify`, `lane` (the lock, like every
 row; `--lock-token` inside somebody's hold), `cs2:build`, `cs2:canary` (the image on the
@@ -786,16 +794,47 @@ four homes alone, never pushed; `--trailer` adds a line) and `issue` (a comment 
 build's issue, `CS2 build <id>`). `--target template|image|both` picks what is proven;
 the image is always built, because the template is read out of it.
 
+**Which Metamod.** Metamod is never followed alone and never "the drop's newest": it is
+the build the CounterStrikeSharp release builds against, its `libraries/metamod-source`
+submodule read off the tag. With `metamod@NNNN` named, that drop's binary (it names its
+commit and build) must carry the submodule's commit. Unnamed — every `--auto` run — the
+verb reads the **pinned** build's drop first: when its commit is the submodule's, Metamod
+stays and the plan says so. Otherwise it counts the commit's build off the pinned one
+(AlliedModders numbers a drop by `git rev-list --count`, so the build is the pinned
+build's plus GitHub's `compare` of the two commits, `ahead_by − behind_by`; git1483 is
+`170058a`, and `c5cad5a` eight ahead is git1491), downloads that drop and holds its binary
+to the commit. The drop listing has gaps (git1484–1486 were never published), so a paired
+build that is not there is a stop that names the commit, the build and the command to run
+once it exists, e.g. `pnpm game:follow css@1.0.382 metamod@1485 mam@1.7.6`. This is what
+kept 1.0.381 waiting for three days (2026-11-24..26): it still built against git1483, the
+tree's own pin, while the drop's newest was git1491, and every unattended run stopped on
+the difference.
+
+**The template, read by kind.** `pnpm dathost:image --check` exits 0 green, 1 when the
+template disagrees, and **3 when it could not check at all** (`unable` in `--json`: no
+image on the box, an image of other pins, no account, no template id, the vendor down).
+Each problem it finds carries a kind: `hand` (a file whose size is not what our manifest
+recorded, a file gone, no manifest, a setting moved, MultiAddonManager's loader file on
+it — #13), `pins` (the manifest's pins are not the Dockerfile's), `stale` (as last pushed,
+from another commit's bytes), `game` (`gameinfo.gi` is not today's game's file with the
+loader line, which a CS2 update does underneath on most update days) and `aside`. The
+follow stops on a `hand`, and on `pins` unless they are exactly the pins this follow is
+about to push (an earlier run of it pushed them and stopped later; the run proves them
+again). It pushes over `stale` and `game`, because the push is what puts them right, and
+says so in the notes, the commit and the issue. "Could not check" is said as that, never
+as a hand: when the box has no image of this tree (pruned, or another worktree's), the
+follow builds this tree's — before the homes move — under its own tag
+(`ghcr.io/ezpug/ezpug-iron/cs2:follow-check`, so nobody's `cs2:dev` changes under a lane),
+checks with `--image`, removes the tag, and stops only if it still cannot look.
+
 **What stops it, by name**, leaving the tree at the last green commit: a dirty tree, a
-lane held past `--lock-wait`, a sha that is not the release page's, a Metamod that is not
-the build the CounterStrikeSharp release builds against (its `libraries/metamod-source`
-submodule, read off the tag; the drop's binary names its commit and build, and the pair is
-checked even when the Metamod build does not move), a red `check-pins` or `verify`, a red
-dev-node canary, a red Dathost canary, a template whose `--check` was red before the push.
-When the template was refreshed and a later phase stopped, the verb says so: the template
-then carries pins the tree does not, and `pnpm cs2:build && pnpm dathost:image` from the
-tree puts the committed ones back. The verb never pushes: the loop or a human does, after
-reading the commit.
+lane held past `--lock-wait`, a sha that is not the release page's, a Metamod pair it
+cannot find or that the drop's binary refutes (above), a template with a hand on it or
+another tree's pins, a template it cannot check, a red `check-pins` or `verify`, a red
+dev-node canary, a red Dathost canary. When the template was refreshed and a later phase
+stopped, the verb says so: the template then carries pins the tree does not, and
+`pnpm cs2:build && pnpm dathost:image` from the tree puts the committed ones back. The
+verb never pushes: the loop or a human does, after reading the commit.
 
 **The policy.** `EZPUG_IRON_GAME_FOLLOW=off|patch`, default `off`. `.env.production` is
 where production's value lives, and it is `patch` since 2026-10-25, after the rehearsal
@@ -806,9 +845,20 @@ newest release is a **patch exactly as decision 39 says**: CounterStrikeSharp wi
 first two numbers unchanged, the third moved, and notes that name the CS2 version fixed
 or say "fix" with no "breaking", "migration" or API removal; MultiAddonManager by the
 third number alone; Metamod as the build CounterStrikeSharp names, never alone;
-MatchZy-Enhanced never. Anything else is a comment on the build's issue — **Waiting for a
+MatchZy-Enhanced never. A move is judged from the **tree's** pin, not the deployed
+orchestrator's `pinned` (which lags until a deploy), so a tree bumped by hand is not
+followed again every tick and a tree ahead of the deployment is never bumped backwards.
+Anything else is a comment on the build's issue — **Waiting for a
 human:** the upstream, the version, the why — written once (a marker in the comment keeps
-a second run quiet). An unattended follow is committed only when both canaries are green;
+a second run quiet). **A stop is too:** an unattended run that stops at any phase leaves
+one "waiting for a human" comment per follow and phase, with the stop's sentence (and the
+command, when it is the Metamod pair), and says nothing more about it on later ticks. A
+**canary's** stop (`cs2:canary` or `canary` red, or no verdict in time) is also not
+played again by the timer for the same specs: every replay is a rental on the canary key's
+monthly ceiling and eight boots on the dev node, so a later tick reads the marker on the
+issue and says "not replayed unattended" instead. Once it is settled, run the follow by
+hand; a newer release is new specs and is followed as usual. (This reads the build's
+issue, so it needs the GitHub token the box has.) An unattended follow is committed only when both canaries are green;
 when the dev node cannot be brought to the build (the lane, "no delta", no dev
 orchestrator), the follow goes onto the **template alone**, the row and the issue say
 "Dathost-proven, unproven for LAN nodes", and the image waits for a human (open question
@@ -817,8 +867,10 @@ which read the checkout's `.env` themselves, so a production database URL never 
 `pnpm verify`.
 
 **The timer.** A root cron line on this box, idempotent: a run that finds nothing to do
-says so, a second run while one is in flight exits on `.cache/game-follow.pid`, and a
-dirty tree is a named stop the next tick tries again after.
+says so, a second run while one is in flight exits on `.cache/game-follow.pid` (a pid
+counts only while `/proc` says it is a `game-follow`, so a file a SIGKILL left behind does
+not stop every later tick once the kernel hands the pid out again), and a dirty tree is a
+named stop the next tick tries again after.
 
 ```cron
 */30 * * * * cd /root/ezpug-iron && DOTNET_ROOT=/root/.dotnet PATH=/root/.local/bin:/root/.nvm/versions/node/v22.23.4/bin:/root/.dotnet:/usr/local/bin:/usr/bin:/bin pnpm game:follow --auto --env-file .env.production >> /var/log/ezpug-iron/game-follow.log 2>&1
@@ -1658,7 +1710,7 @@ names it. `scripts/dathost-image.mjs` (PRD-02 T18) is what builds and refreshes 
 pnpm cs2:build                  # the artifacts, once — this script never downloads a plugin
 pnpm dathost:image --dry-run    # what would change
 pnpm dathost:image              # create or refresh; prints the id to paste into .env
-pnpm dathost:image --check      # is the template what this checkout says it is?
+pnpm dathost:image --check      # is the template what this checkout says it is? (0 yes, 1 no, 3 could not check)
 ```
 
 **One build, two destinations.** The files it uploads are read out of

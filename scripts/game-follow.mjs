@@ -20,11 +20,14 @@
 //
 // **What stops it, by name**, leaving the tree at the last green commit: a
 // dirty tree, a lane held past `--lock-wait`, a download whose sha is not the
-// release page's, a red verify, a red canary, a template whose `--check` was
-// red *before* the push (somebody's hand on it, like #13). Metamod is never
-// followed alone: `metamod@NNNN` must be the build the named CounterStrikeSharp
-// release builds against (its `libraries/metamod-source` submodule), and the
-// drop's binary says which build it is.
+// release page's, a red verify, a red canary, a template whose `--check` found
+// somebody's hand on it *before* the push (like #13) or pins from another
+// tree, a template it cannot check at all (said as such, never as a hand).
+// Metamod is never followed alone: it is the build the CounterStrikeSharp
+// release builds against (its `libraries/metamod-source` submodule) — kept
+// when that is the pinned build's commit, else counted off it with GitHub's
+// `compare` — and the drop's binary says which build it is. Unattended, a stop
+// is a "waiting for a human" comment on the build's issue, once.
 //
 // **The policy** (`EZPUG_IRON_GAME_FOLLOW=off|patch`, default `off`): `--auto`
 // reads the watcher's picture off the orchestrator (`GET /v1/fleet/game`) and
@@ -201,6 +204,8 @@ export class Stop extends Error {
   constructor(phase, message) {
     super(message)
     this.phase = phase
+    /** Set by `runFollow` when the stop came after the template was refreshed with the new pins. */
+    this.templateRefreshed = false
   }
 }
 
@@ -406,6 +411,155 @@ export function metamodPairProblem({ cssVersion, submoduleSha, metamodVersion: v
       'Metamod is never followed alone, and this is not the pair'
     )
   return null
+}
+
+/**
+ * **A Metamod build number, from a commit.** AlliedModders numbers a drop by
+ * `git rev-list --count` of the commit it was built from (git1483 is
+ * `170058a`, and `170058a...c5cad5a` is eight commits ahead: git1491). So a
+ * commit's build is a known build's plus GitHub's `compare` of the two:
+ * `count(head) = count(base) + ahead_by − behind_by`, exact for any two
+ * commits, merges included. The drop it names is then downloaded and its
+ * binary has the last word ({@link metamodPairProblem}).
+ */
+export function metamodBuildFromCompare(anchorBuild, comparison) {
+  if (!Number.isInteger(anchorBuild) || comparison === null) return null
+  const { aheadBy, behindBy } = comparison
+  if (!Number.isInteger(aheadBy) || !Number.isInteger(behindBy)) return null
+  return anchorBuild + aheadBy - behindBy
+}
+
+/** Does a drop's binary carry this commit (full or short)? */
+const dropCarries = (facts, sha) =>
+  Boolean(sha) && (facts?.commits ?? []).some(commit => sha.startsWith(commit))
+
+/**
+ * **The command a human runs when the verb cannot pick Metamod itself**: every
+ * spec of the follow, with the Metamod build named.
+ */
+export function manualFollowCommand(specs, metamodBuildNumber) {
+  const named = { ...specs, metamod: `2.0.0-git${metamodBuildNumber ?? 'NNNN'}` }
+  const order = ['css', 'metamod', 'mam']
+  return `pnpm game:follow ${order
+    .filter(spec => named[spec])
+    .map(
+      spec => `${spec}@${spec === 'metamod' ? (metamodBuild(named[spec]) ?? 'NNNN') : named[spec]}`,
+    )
+    .join(' ')}`
+}
+
+// ---------------------------------------------------------------------------
+// The template's `--check`, read
+// ---------------------------------------------------------------------------
+
+/** What `dathost-image.mjs --check` exits with when it could not check at all. */
+export const CHECK_UNABLE_EXIT = 3
+/** The private tag a follow builds this tree's image under when the box has none it can check with. */
+export const CHECK_IMAGE = 'ghcr.io/ezpug/ezpug-iron/cs2:follow-check'
+/** The `unable` codes a build of this tree's image answers. */
+export const CHECK_REBUILDS = ['no-image', 'image-not-tree']
+/** The kinds of finding that are somebody else's work on the template, and stop a follow. */
+const BLOCKING_FINDINGS = ['hand', 'pins']
+
+/** `{metamod, counterstrikesharp, …}` as one line, the way the check's manifest names them. */
+const pinsLine = pins =>
+  Object.entries(pins ?? {})
+    .map(([what, version]) => `${what} ${version ?? 'nothing'}`)
+    .join(', ')
+
+/**
+ * **What a `--check` says about pushing onto the template**, as one verdict.
+ * `check` is `{ code, result }` (`result` the script's `--json`, or null);
+ * `afterPins` the pins the template will carry once this follow has pushed.
+ *
+ * - `ok`: green.
+ * - `unable`: the check could not look (no image, an image of other pins, no
+ *   account, the vendor down). Never "somebody's hand"; `rebuild` says a build
+ *   of this tree's image is the answer.
+ * - `hand`: the template is not what our last push left there — a file edited
+ *   or gone, a setting moved, the manifest missing (#13).
+ * - `pins`: the template carries pins that are neither this tree's nor this
+ *   follow's: pushed from another tree, by hand or by a branch.
+ * - `proceed`: it differs only in ways the push puts right — plugins built from
+ *   another commit, a `gameinfo.gi` a CS2 update moved underneath (the update
+ *   day's normal), or pins that are exactly this follow's own, left by an
+ *   earlier run of it that stopped after its push. `notes` say which.
+ */
+export function templateVerdict(check, { afterPins = null } = {}) {
+  const { code, result } = check
+  if (code === 0) return { state: 'ok', notes: [] }
+  if (code === CHECK_UNABLE_EXIT || result?.unable) {
+    const unable = result?.unable ?? null
+    return {
+      state: 'unable',
+      code: unable?.code ?? 'unknown',
+      rebuild: CHECK_REBUILDS.includes(unable?.code),
+      why: unable?.reason ?? `\`pnpm dathost:image --check\` could not check (exit ${code})`,
+      notes: [],
+    }
+  }
+  const findings = Array.isArray(result?.findings) ? result.findings : null
+  if (findings === null)
+    return {
+      state: 'hand',
+      why:
+        (result?.problems ?? []).slice(0, 5).join('; ') ||
+        `\`pnpm dathost:image --check\` exited ${code} and said nothing this verb can read`,
+      notes: [],
+    }
+  const of = kind => findings.filter(finding => finding.kind === kind).map(f => f.problem)
+  if (of('hand').length > 0)
+    return { state: 'hand', why: of('hand').slice(0, 5).join('; '), notes: [] }
+  const templatePins = result?.template?.pins ?? null
+  const ownPush =
+    afterPins !== null &&
+    templatePins !== null &&
+    Object.keys(afterPins).every(what => templatePins[what] === afterPins[what])
+  if (of('pins').length > 0 && !ownPush)
+    return {
+      state: 'pins',
+      why: `the template carries ${pinsLine(templatePins)}, which is neither this tree's pins nor this follow's (${pinsLine(afterPins)})`,
+      notes: [],
+    }
+  const notes = []
+  if (of('pins').length > 0)
+    notes.push(
+      `the template already carries this follow's pins (${pinsLine(afterPins)}): an earlier run pushed them and stopped after; this run proves them again`,
+    )
+  if (of('stale').length > 0)
+    notes.push(
+      `the template is as last pushed, from other plugin bytes (${of('stale')[0]}${of('stale').length > 1 ? `, and ${of('stale').length - 1} more` : ''}); the push carries this tree's`,
+    )
+  if (of('game').length > 0)
+    notes.push(
+      `the template's gameinfo.gi is not today's game's with Metamod's line (a CS2 update moved it); the push puts it right`,
+    )
+  for (const aside of of('aside')) notes.push(`dathost:image --check: ${aside}`)
+  // Unknown kinds are not waved through: the check knows something this verb does not.
+  const unknown = findings.filter(
+    finding => ![...BLOCKING_FINDINGS, 'stale', 'game', 'aside'].includes(finding.kind),
+  )
+  if (unknown.length > 0)
+    return {
+      state: 'hand',
+      why: unknown
+        .map(f => f.problem)
+        .slice(0, 5)
+        .join('; '),
+      notes,
+    }
+  return { state: 'proceed', notes }
+}
+
+/** The pins as `dathost-image.mjs` names them, out of a Dockerfile's text. */
+export function imagePins(dockerfile) {
+  const args = readDockerArgs(dockerfile)
+  return {
+    metamod: args.METAMOD_VERSION ?? null,
+    counterstrikesharp: args.COUNTER_STRIKE_SHARP_VERSION ?? null,
+    matchzy: args.MATCHZY_VERSION ?? null,
+    multiaddonmanager: args.MULTIADDONMANAGER_VERSION ?? null,
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -715,7 +869,7 @@ export function readFollowEnv(text) {
  * one it refuses becomes a "waiting for a human" line for the issue. A newer
  * Metamod drop alone waits: it moves with CounterStrikeSharp.
  */
-export async function autoDecision({ policy, game, releaseOf }) {
+export async function autoDecision({ policy, game, releaseOf, pins = null }) {
   if (policy !== 'patch')
     return {
       action: 'off',
@@ -727,9 +881,14 @@ export async function autoDecision({ policy, game, releaseOf }) {
   const waiting = []
   for (const upstream of game?.upstream ?? []) {
     const spec = SPEC_OF_REPO[upstream.repo]
-    if (!spec || upstream.latest === null || upstream.latest === upstream.pinned) continue
+    // The move a follow commits is from the *tree's* pin, which is not the
+    // deployed orchestrator's until a deploy: judged against the watcher's
+    // `pinned`, a tree already bumped by hand was "followed" again every tick,
+    // and a tree ahead of the deployment would have been bumped backwards.
+    const pinned = pins?.[spec] ?? upstream.pinned
+    if (!spec || upstream.latest === null || upstream.latest === pinned) continue
     const release = spec === 'metamod' ? null : await releaseOf(spec, upstream.latest)
-    const verdict = patchPolicy(spec, upstream.pinned, upstream.latest, release)
+    const verdict = patchPolicy(spec, pinned, upstream.latest, release)
     if (verdict.allowed) specs[spec] = upstream.latest
     else if (verdict.kind !== 'older' && verdict.kind !== 'same')
       waiting.push({ spec, repo: upstream.repo, version: upstream.latest, why: verdict.why })
@@ -758,15 +917,127 @@ const specLine = specs =>
     .map(([spec, version]) => `${spec}@${spec === 'metamod' ? metamodBuild(version) : version}`)
     .join(' ')
 
+/**
+ * **Which Metamod build a CounterStrikeSharp release pairs with**, when the
+ * spec does not name one. The release's `libraries/metamod-source` submodule
+ * is the answer and the drop's binary the proof; the drop's newest build is
+ * not, because Metamod moves on without CounterStrikeSharp (2026-11-24:
+ * 1.0.381 still built against `170058a`, git1483, while the drop's newest was
+ * git1491, and every unattended run for three days stopped on the difference).
+ *
+ * 1. The pinned build's drop carries the commit → Metamod stays, and says so.
+ * 2. Otherwise the commit's build is counted off a build whose commit is known
+ *    (the pinned drop's binary, else the newest drop's) with GitHub's
+ *    `compare` ({@link metamodBuildFromCompare}), and that drop is downloaded.
+ * 3. No such drop (the listing has gaps: git1484–1486 were never published),
+ *    no comparison, no anchor → a stop that names the commit, the candidate
+ *    build and the command a human runs.
+ */
+async function pairedMetamod({ specs, submoduleSha, current, deps, artifact }) {
+  const short = submoduleSha.slice(0, 7)
+  const css = `CounterStrikeSharp v${specs.css}`
+  const anchors = []
+  const tried = []
+  /** A drop, downloaded and read, or null when the drop listing does not hold it. */
+  const read = async version => {
+    const drop = await artifact('metamod', version, null, { missingOk: true })
+    if (drop === null) {
+      tried.push(`mmsource-${version} (not in the drop)`)
+      return null
+    }
+    const facts = deps.metamodFacts(drop.path)
+    return { version, drop, facts, build: facts.build ?? metamodBuild(version) }
+  }
+
+  if (current.metamod) {
+    const pinned = await read(current.metamod)
+    if (pinned !== null) {
+      if (dropCarries(pinned.facts, submoduleSha))
+        return {
+          ...pinned,
+          note: `Metamod:Source stays ${current.metamod}: ${css} builds against metamod-source ${short}, which is the pinned build's own commit`,
+        }
+      if (pinned.facts.commits[0]) anchors.push(pinned)
+    }
+  }
+  if (anchors.length === 0) {
+    const latest = await deps.github.metamodLatest()
+    if (latest !== null && latest !== current.metamod) {
+      const newest = await read(latest)
+      if (newest !== null) {
+        if (dropCarries(newest.facts, submoduleSha))
+          return {
+            ...newest,
+            note: `metamod@${newest.build} is the build ${css} builds against (metamod-source ${short}); it is also the drop's newest`,
+          }
+        if (newest.facts.commits[0]) anchors.push(newest)
+      }
+    }
+  }
+  const anchor = anchors[0]
+  if (!anchor)
+    throw new Stop(
+      'resolve',
+      `${css} builds against metamod-source ${short}, and no Metamod drop whose commit is known ` +
+        `could be read to count its build from (${tried.join(', ') || "the drop's latest pointer did not answer"}). ` +
+        `Nothing moved. Find the build that carries ${short} and follow by hand: ${manualFollowCommand(specs, null)}`,
+    )
+  const comparison = deps.github.compare
+    ? await deps.github.compare(UPSTREAMS.metamod.repo, anchor.facts.commits[0], submoduleSha)
+    : null
+  const build = metamodBuildFromCompare(anchor.build, comparison)
+  if (build === null)
+    throw new Stop(
+      'resolve',
+      `${css} builds against metamod-source ${short}, which is not the pinned build's commit, and GitHub ` +
+        `did not compare it with git${anchor.build} (${anchor.facts.commits[0]}), so its build is not known. ` +
+        `Nothing moved. Find the build that carries ${short} and follow by hand: ${manualFollowCommand(specs, null)}`,
+    )
+  const counted =
+    `${css} builds against metamod-source ${short}, which is git${build} by commit count ` +
+    `(git${anchor.build} is ${anchor.facts.commits[0]}, and ${short} is ${comparison.aheadBy} ahead` +
+    `${comparison.behindBy ? ` and ${comparison.behindBy} behind` : ''})`
+  const version = metamodVersion(String(build))
+  if (version === null)
+    throw new Stop(
+      'resolve',
+      `${counted}, and git${build} is not a Metamod build this verb can name`,
+    )
+  const candidate = await read(version)
+  if (candidate === null)
+    throw new Stop(
+      'resolve',
+      `${counted}, and the drop has no mmsource-${version}-linux.tar.gz ` +
+        `(${UPSTREAMS.metamod.url(version)}): the pair cannot be built yet. Nothing moved. ` +
+        `When a drop that carries ${short} exists, follow by hand (the drop's binary is held to ${short} either way): ` +
+        manualFollowCommand(specs, build),
+    )
+  if (!dropCarries(candidate.facts, submoduleSha) || candidate.facts.build !== build)
+    throw new Stop(
+      'resolve',
+      `${counted}, and the drop mmsource-${version} says it is build ${candidate.facts.build ?? '?'} ` +
+        `from ${candidate.facts.commits[0] ?? 'a commit it does not name'}: the count and the drop disagree. ` +
+        `Nothing moved. Find the build that carries ${short} and follow by hand: ${manualFollowCommand(specs, null)}`,
+    )
+  return { ...candidate, note: `metamod@${build}: ${counted}; the drop's binary says so too` }
+}
+
 /** The bumps, resolved against the world: release JSON, download, sha, the Metamod pair. */
 async function resolveBumps(specs, current, deps) {
   const bumps = []
   const notes = []
-  /** Downloaded, hashed, held to the release page's digest when it carries one. */
-  const artifact = async (spec, version, release) => {
+  /**
+   * Downloaded, hashed, held to the release page's digest when it carries one;
+   * null for a file the upstream does not have, when `missingOk`.
+   */
+  const artifact = async (spec, version, release, { missingOk = false } = {}) => {
     const upstream = UPSTREAMS[spec]
     const asset = upstream.asset(version)
-    const downloaded = await deps.download(upstream.url(version))
+    const downloaded = await deps.download(upstream.url(version), { missingOk })
+    if (downloaded === null) {
+      if (missingOk) return null
+      throw new Stop('resolve', `${upstream.url(version)} is not there`)
+    }
     const digest = release?.assets?.find(a => a.name === asset)?.digest ?? null
     if (digest !== null && digest !== `sha256:${downloaded.sha256}`)
       throw new Stop(
@@ -792,18 +1063,16 @@ async function resolveBumps(specs, current, deps) {
         `CounterStrikeSharp v${specs.css} names no libraries/metamod-source submodule commit on its tag; Metamod cannot be paired`,
       )
     let metamod = specs.metamod ?? null
+    let drop
     if (metamod === null) {
-      // Not named: the drop's newest build, which must be the one the release builds against.
-      metamod = await deps.github.metamodLatest()
-      if (metamod === null)
-        throw new Stop('resolve', "Metamod's drop did not answer; name metamod@NNNN")
-      notes.push(
-        `metamod@${metamodBuild(metamod)} is the drop's newest build; held to the release's submodule below`,
-      )
-    }
+      // Not named: the build the release's submodule names, never "the newest drop".
+      const paired = await pairedMetamod({ specs, submoduleSha, current, deps, artifact })
+      metamod = paired.version
+      drop = paired.drop
+      notes.push(paired.note)
+    } else drop = await artifact('metamod', metamod, null)
     // The pair is checked whether or not the Metamod build moves: the binary
     // in the drop names its commit, and it must be the release's submodule.
-    const drop = await artifact('metamod', metamod, null)
     const problem = metamodPairProblem({
       cssVersion: specs.css,
       submoduleSha,
@@ -857,6 +1126,20 @@ async function resolveBumps(specs, current, deps) {
   return { bumps: moving, notes }
 }
 
+/** `pnpm dathost:image --check --json`, run and read: `{ code, result }`, `result` null when unreadable. */
+async function checkTemplate(deps, image = null) {
+  const args = ['scripts/dathost-image.mjs', '--check', '--json']
+  if (image !== null) args.push('--image', image)
+  const check = await deps.run('dathost:image --check', 'node', args, { capture: true })
+  let result = null
+  try {
+    result = JSON.parse(check.stdout?.trim() || 'null')
+  } catch {
+    result = null
+  }
+  return { code: check.code, result }
+}
+
 /** Poll the orchestrator for the verdict fact of one canary run. */
 async function waitForVerdict(deps, run, label) {
   const { clock, orchestrator, say } = deps
@@ -888,10 +1171,12 @@ const canaryProof = (label, verdict) =>
  * - `clock`: `{ now(), sleep(ms) }`; `every(ms, fn)` → a stop function; `say(line)`
  * - `tree`: `{ status(), read(path), write(path, text), restore(paths), commit(paths, message) → sha }`
  * - `github`: `{ release(repo, tag), submoduleSha(repo, path, ref), metamodLatest(),
+ *   compare(repo, base, head) → { aheadBy, behindBy } | null,
  *   issueFor(titlePrefix) → { number, url } | null, comments(number) → string[],
  *   comment(number, body) → boolean, enabled }`
- * - `download(url)` → `{ sha256, path }`; `metamodFacts(path)` → `{ build, commits }`
- * - `run(label, command, args, { capture })` → `{ code, stdout }`
+ * - `download(url, { missingOk })` → `{ sha256, path }`, or null for a 404 when
+ *   `missingOk`; `metamodFacts(path)` → `{ build, commits }`
+ * - `run(label, command, args, { capture, env })` → `{ code, stdout }`
  * - `lane`: `{ read(), take({ waitMs, what }), refresh(token), release(token) }`
  * - `orchestrator`: `{ game(), canary(provider, hud) }`
  * - `day`: today, `YYYY-MM-DD`, for the rows and the commit
@@ -976,20 +1261,54 @@ export async function runFollow(options, deps) {
     return report
   }
 
-  // The template must be what this tree says it is *before* anything moves:
-  // a red check now is somebody's hand on it (#13), not this bump's work.
+  // The template must be what our last push left there *before* anything
+  // moves: a hand on it (#13) stops the verb. "I could not look" is not a
+  // hand, and neither is what the push itself puts right (a gameinfo.gi a CS2
+  // update moved, plugins from another commit); each is said by its name.
   if (options.target !== 'image') {
     phase('template-check')
-    const check = await deps.run('dathost:image --check', 'node', [
-      'scripts/dathost-image.mjs',
-      '--check',
-    ])
-    if (check.code !== 0)
+    const afterPins = imagePins(
+      homes.find(h => h.path === 'docker/cs2/Dockerfile')?.after ?? tree.dockerfile,
+    )
+    let verdict = templateVerdict(await checkTemplate(deps), { afterPins })
+    if (verdict.state === 'unable' && verdict.rebuild) {
+      // The box has no image of this tree to check with (pruned, or another
+      // tree's): build this tree's — the homes are not written yet — under a
+      // tag of its own, so nobody's `cs2:dev` moves under a lane, and look again.
+      say(`cannot check yet (${verdict.why}); building this tree's image as ${CHECK_IMAGE}`)
+      const built = await deps.run('cs2:build (for the check)', 'pnpm', ['cs2:build'], {
+        env: { EZPUG_IRON_CS2_IMAGE: CHECK_IMAGE },
+      })
+      if (built.code !== 0)
+        throw new Stop(
+          'template-check',
+          `cannot check the template, so nothing is pushed onto it: ${verdict.why}, and \`pnpm cs2:build\` of this tree failed`,
+        )
+      verdict = templateVerdict(await checkTemplate(deps, CHECK_IMAGE), { afterPins })
+      await deps.run('docker image rm (the check image)', 'docker', ['image', 'rm', CHECK_IMAGE])
+    }
+    if (verdict.state === 'unable')
       throw new Stop(
         'template-check',
-        'the template disagrees with this tree before the push — somebody’s hand is on it (like #13); ' +
+        `cannot check the template, so nothing is pushed onto it: ${verdict.why}. ` +
+          'That is not a hand on the template; settle it and the next run looks again',
+      )
+    if (verdict.state === 'hand')
+      throw new Stop(
+        'template-check',
+        `the template disagrees with this tree before the push — somebody’s hand is on it (like #13): ${verdict.why}; ` +
           'read `pnpm dathost:image --check`, settle it, then run again',
       )
+    if (verdict.state === 'pins')
+      throw new Stop(
+        'template-check',
+        `${verdict.why}: it was pushed from another tree. Nothing moved; ` +
+          '`pnpm cs2:build && pnpm dathost:image` from the tree that should be on it settles it, then run again',
+      )
+    for (const note of verdict.notes) {
+      report.notes.push(note)
+      say(`template-check: ${note}`)
+    }
   }
 
   phase('homes')
@@ -1107,11 +1426,17 @@ export async function runFollow(options, deps) {
           'the template refresh failed; read `pnpm dathost:image` and `--check`',
         )
       report.template = 'refreshed'
-      if (
-        (await deps.run('dathost:image --check', 'node', ['scripts/dathost-image.mjs', '--check']))
-          .code !== 0
-      )
-        throw new Stop('dathost:image', 'the template was refreshed and `--check` is still red')
+      const after = templateVerdict(await checkTemplate(deps))
+      if (after.state === 'unable')
+        throw new Stop(
+          'dathost:image',
+          `the template was refreshed and could not be checked afterwards: ${after.why}`,
+        )
+      if (after.state !== 'ok')
+        throw new Stop(
+          'dathost:image',
+          `the template was refreshed and \`--check\` is still red: ${after.why ?? after.notes.join('; ')}`,
+        )
 
       phase('canary')
       const plain = await deps.orchestrator.canary('dathost', false)
@@ -1157,11 +1482,13 @@ export async function runFollow(options, deps) {
       deps.tree.restore(HOMES)
       say('the homes are back at the last commit')
     }
-    if (report.template === 'refreshed' || report.template === 'proven')
+    if (report.template === 'refreshed' || report.template === 'proven') {
+      if (error instanceof Stop) error.templateRefreshed = true
       say(
         'the template was refreshed with the new pins before the stop and now disagrees with the tree: ' +
           '`pnpm cs2:build && pnpm dathost:image` from this tree puts the committed pins back',
       )
+    }
     throw error
   } finally {
     stopRefreshing?.()
@@ -1280,6 +1607,10 @@ export async function runAuto(options, deps) {
     game: await deps.orchestrator.game(),
     releaseOf: (spec, version) =>
       deps.github.release(UPSTREAMS[spec].repo, UPSTREAMS[spec].tag(version)),
+    pins: currentPins({
+      dockerfile: deps.tree.read('docker/cs2/Dockerfile'),
+      props: deps.tree.read('plugins/Directory.Build.props'),
+    }),
   })
   deps.say(`auto: ${decision.why}`)
   const report = {
@@ -1315,8 +1646,105 @@ export async function runAuto(options, deps) {
     for (const wait of decision.waiting)
       deps.say(`waiting for a human: ${wait.repo} ${wait.version} — ${wait.why}`)
   if (decision.action !== 'follow') return report
-  report.follow = await runFollow({ ...options, specs: decision.specs, target: 'both' }, deps)
+  // A canary that judged these very specs is not played again by the timer:
+  // a red verdict is the build's answer, and every replay is a rental on the
+  // canary key's monthly ceiling (and eight boots on the dev node). The
+  // build's issue holds the stop; a human runs the follow by hand once it is
+  // settled, and a newer release is new specs.
+  if (!options.dryRun) {
+    const judged = await stopsOnIssue(deps, decision.specs, CANARY_PHASES)
+    if (judged.length > 0) {
+      report.action = 'waiting'
+      report.why = `${specLine(decision.specs)} stopped at ${judged.join(' and ')} before (on the build's issue): not replayed unattended; run it by hand once settled`
+      deps.say(`auto: ${report.why}`)
+      return report
+    }
+  }
+  try {
+    report.follow = await runFollow({ ...options, specs: decision.specs, target: 'both' }, deps)
+  } catch (error) {
+    // An unattended stop is a refusal decision 39 puts on the build's issue,
+    // once: three days of the same stop in a log file nobody reads is how
+    // 1.0.381 waited (2026-11-24..26).
+    if (error instanceof Stop && !options.dryRun)
+      await commentOnce(
+        deps,
+        stopMarker(decision.specs, error.phase),
+        stopComment({ specs: decision.specs, stop: error }),
+        `game:follow stopped (${error.phase})`,
+      ).catch(failure => deps.say(`no issue comment: ${failure.message}`))
+    throw error
+  }
   return report
+}
+
+/** The marker an unattended stop's comment carries: one comment per follow and phase. */
+export const stopMarker = (specs, phase) => `${WAITING_MARKER} stop ${specLine(specs)} ${phase}`
+
+/** The "waiting for a human" comment an unattended stop leaves on the build's issue. */
+export function stopComment({ specs, stop }) {
+  const lines = [
+    `**Waiting for a human:** \`pnpm game:follow --auto\` stopped at \`${stop.phase}\` following \`${specLine(specs)}\`: ${stop.message.replace(/\.\s*$/, '')}.`,
+    '',
+    stop.templateRefreshed
+      ? '_The template was refreshed with the new pins before the stop and now disagrees with the tree; `pnpm cs2:build && pnpm dathost:image` from the tree puts the committed pins back. Nothing was committed._'
+      : '_Nothing was committed or pushed and the tree is at its last commit._',
+    '',
+    CANARY_PHASES.includes(stop.phase)
+      ? `_A canary judged these pins, so the timer does not play them again: once settled, run \`pnpm game:follow ${specLine(specs)}\` by hand (PRD-10 T5, decision 39)._`
+      : `_The timer tries again every 30 minutes and says nothing more here about this stop (PRD-10 T5, decision 39)._`,
+    `<!-- ${stopMarker(specs, stop.phase)} -->`,
+  ]
+  return lines.join('\n')
+}
+
+/** The phases whose stop is a canary's verdict, which the timer does not replay for the same specs. */
+export const CANARY_PHASES = ['cs2:canary', 'canary']
+
+/** Which of `phases` already stopped a follow of `specs`, by the markers on the build's issue. */
+async function stopsOnIssue(deps, specs, phases) {
+  if (!deps.github.enabled) return []
+  try {
+    const game = await deps.orchestrator.game().catch(() => null)
+    const build = game?.build?.id ?? null
+    if (build === null) return []
+    const issue = await deps.github.issueFor(`CS2 build ${build}`)
+    if (!issue) return []
+    const existing = await deps.github.comments(issue.number)
+    return phases.filter(phase =>
+      existing.some(text => text.includes(`<!-- ${stopMarker(specs, phase)} -->`)),
+    )
+  } catch (error) {
+    deps.say(`could not read the build's issue: ${error.message}`)
+    return []
+  }
+}
+
+/** A comment on the build's issue unless one carrying `marker` is there already. */
+async function commentOnce(deps, marker, body, what) {
+  if (!deps.github.enabled) {
+    deps.say(`no issue comment for ${what}: no EZPUG_IRON_GITHUB_TOKEN`)
+    return { commented: false }
+  }
+  const game = await deps.orchestrator.game().catch(() => null)
+  const build = game?.build?.id ?? null
+  if (build === null) {
+    deps.say(`no issue comment for ${what}: the orchestrator names no build`)
+    return { commented: false }
+  }
+  const issue = await deps.github.issueFor(`CS2 build ${build}`)
+  if (!issue) {
+    deps.say(`no issue comment for ${what}: no open issue titled "CS2 build ${build}"`)
+    return { commented: false }
+  }
+  const existing = await deps.github.comments(issue.number)
+  if (existing.some(text => text.includes(marker))) {
+    deps.say(`${what}: already on ${issue.url}`)
+    return { commented: false, number: issue.number }
+  }
+  const ok = await deps.github.comment(issue.number, body)
+  deps.say(ok ? `${what}: commented on ${issue.url}` : `could not comment on ${issue.url}`)
+  return { commented: ok, number: issue.number }
 }
 
 // ---------------------------------------------------------------------------
@@ -1429,6 +1857,20 @@ function realDeps(options) {
         )
         return entry?.type === 'submodule' && typeof entry.sha === 'string' ? entry.sha : null
       },
+      compare: async (repoName, base, head) => {
+        // A refusal here is "the build is not known", which the caller says by name.
+        try {
+          const body = await githubGet(
+            `/repos/${repoName}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`,
+          )
+          return typeof body?.ahead_by === 'number' && typeof body?.behind_by === 'number'
+            ? { aheadBy: body.ahead_by, behindBy: body.behind_by, status: body.status ?? null }
+            : null
+        } catch (error) {
+          say(`GitHub's compare ${base}...${head} failed: ${error.message}`)
+          return null
+        }
+      },
       metamodLatest: async () => {
         const response = await fetch(
           'https://mms.alliedmods.net/mmsdrop/2.0/mmsource-latest-linux',
@@ -1469,9 +1911,13 @@ function realDeps(options) {
         return response.ok
       },
     },
-    download: async url => {
+    download: async (url, { missingOk = false } = {}) => {
       say(`downloading ${url}`)
       const response = await fetch(url, { signal: AbortSignal.timeout(5 * 60_000) })
+      if (missingOk && response.status === 404) {
+        say(`${url} is not there (404)`)
+        return null
+      }
       if (!response.ok) throw new Stop('resolve', `${url} answered ${response.status}`)
       const bytes = Buffer.from(await response.arrayBuffer())
       const sha256 = createHash('sha256').update(bytes).digest('hex')
@@ -1498,12 +1944,21 @@ function realDeps(options) {
         readFileSync(join(dir, 'addons/metamod/bin/linuxsteamrt64/metamod.2.cs2.so')),
       )
     },
-    run: (label, command, args, { capture = false } = {}) =>
+    run: (label, command, args, { capture = false, env: extra = null } = {}) =>
       new Promise(resolve => {
-        say(`$ ${command} ${args.filter(a => !/^[0-9a-f-]{36}$/.test(a)).join(' ')}`)
+        say(
+          `$ ${
+            extra
+              ? `${Object.entries(extra)
+                  .map(([k, v]) => `${k}=${v}`)
+                  .join(' ')} `
+              : ''
+          }${command} ${args.filter(a => !/^[0-9a-f-]{36}$/.test(a)).join(' ')}`,
+        )
         const child = spawn(command, args, {
           cwd: repo,
           stdio: ['ignore', capture ? 'pipe' : 'inherit', 'inherit'],
+          ...(extra && { env: { ...process.env, ...extra } }),
         })
         let stdout = ''
         if (capture) {
@@ -1543,6 +1998,16 @@ function holdSingleInstance() {
       alive = true
     } catch {
       alive = false
+    }
+    // A pid file a SIGKILL left behind names a pid the kernel hands out again:
+    // alive is not enough, it has to be a follow. Where /proc cannot say, the
+    // answer stays "alive" — two follows at once is the worse mistake.
+    if (alive) {
+      try {
+        alive = readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes('game-follow')
+      } catch {
+        // No /proc to ask (not Linux, or the process just ended): keep the conservative answer.
+      }
     }
     if (alive && pid !== process.pid)
       throw new Stop('preflight', `another game:follow is running (pid ${pid})`)

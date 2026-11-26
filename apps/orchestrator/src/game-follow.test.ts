@@ -847,8 +847,9 @@ describe('the run, on a faked box', () => {
     )
     expect(report.action).toBe('followed')
     expect(b.calls).toContain('canary dathost hud')
+    // Metamod is the release's submodule's build, never "the drop's newest" (2026-11-24).
     expect(report.notes).toContain(
-      "metamod@1483 is the drop's newest build; held to the release's submodule below",
+      `Metamod:Source stays ${PINNED.metamod}: CounterStrikeSharp v1.0.378 builds against metamod-source 170058a, which is the pinned build's own commit`,
     )
   })
 
@@ -1149,7 +1150,8 @@ describe('--auto, under the policy', () => {
     expect(report.follow?.action).toBe('followed')
     expect(report.follow?.commit).toBe('c0ffee1')
     expect(b.comments[0]?.body).toContain(
-      '**Waiting for a human:** roflmuffin/CounterStrikeSharp `1.1.0` — CounterStrikeSharp 1.0.378 → 1.1.0 is a minor',
+      // Judged against the tree's pin, which a follow moves, not the deployment's.
+      `**Waiting for a human:** roflmuffin/CounterStrikeSharp \`1.1.0\` — CounterStrikeSharp ${PINNED.css} → 1.1.0 is a minor`,
     )
     expect(b.comments[0]?.body).toContain(
       `<!-- ${follow.WAITING_MARKER} roflmuffin/CounterStrikeSharp@1.1.0 -->`,
@@ -1190,5 +1192,522 @@ describe('--auto, under the policy', () => {
     )
     expect(b.writes).toEqual([])
     expect(b.comments).toEqual([])
+  })
+})
+
+/** What the describes below read beyond {@link FollowModule} (2026-11-26). */
+const more = follow as unknown as Omit<FollowModule, 'autoDecision'> & {
+  CHECK_UNABLE_EXIT: number
+  CHECK_IMAGE: string
+  metamodBuildFromCompare: (
+    anchorBuild: number,
+    comparison: { aheadBy: number; behindBy: number } | null,
+  ) => number | null
+  manualFollowCommand: (specs: Record<string, string>, build: number | null) => string
+  stopMarker: (specs: Record<string, string>, phase: string) => string
+  autoDecision: (input: {
+    policy: string
+    game: unknown
+    releaseOf: (spec: string, version: string) => Promise<Release | null>
+    pins?: Record<string, string | null>
+  }) => Promise<AutoReport>
+}
+
+/**
+ * **The pair and the template, as an unattended run meets them** (2026-11-26).
+ * CS2 1.42.0.1 crashed every Dathost boot on CounterStrikeSharp 1.0.378; 1.0.381
+ * shipped the next day, and for three days every `--auto` run stopped at
+ * `resolve`: it paired the release with the drop's *newest* Metamod (git1491,
+ * `c5cad5a`) while the release builds against `170058a` — git1483, exactly
+ * what the tree already pinned. Then `template-check` called "the image is not
+ * on this box" somebody's hand on the template. Both are held here.
+ */
+describe('the Metamod pair, chosen by the release’s submodule (2026-11-24)', () => {
+  type Box = ReturnType<typeof box>
+  /** The next CounterStrikeSharp patch after the tree's, as a feed would offer it. */
+  const next = (() => {
+    const [a, b, c] = follow.versionTriple(PINNED.css) as number[]
+    return `${a}.${b}.${(c as number) + 1}`
+  })()
+  const nextRelease = fictional(`v${next}`, '* fix: Game Update 1.42.0.1')
+  const EA513D8 = 'ea513d8bb0000000000000000000000000000000'
+  /** What each drop's binary says, as the real drops do (git1483 is 170058a, git1491 c5cad5a). */
+  const DROPS: Record<number, { build: number; commits: string[] } | null> = {
+    1483: { build: 1483, commits: ['170058a'] },
+    1484: null,
+    1485: null,
+    1486: null,
+    1489: { build: 1489, commits: ['ea513d8'] },
+    1491: { build: 1491, commits: ['c5cad5a'] },
+  }
+
+  /** A box whose drops are the listing above, with GitHub's compare and the submodule faked. */
+  const metamodBox = (
+    submodule: string,
+    compare: { aheadBy: number; behindBy: number } | null,
+    over: Record<string, unknown> = {},
+  ) => {
+    const b = box({
+      submoduleSha: submodule,
+      metamodLatest: '2.0.0-git1491',
+      releases: { ...RELEASES, [`roflmuffin/CounterStrikeSharp#v${next}`]: nextRelease },
+      ...over,
+    })
+    const compared: string[] = []
+    const deps = b.deps as unknown as Record<string, unknown> & {
+      github: Record<string, unknown>
+      download: (url: string, options?: { missingOk?: boolean }) => Promise<unknown>
+    }
+    const download = deps.download
+    deps.download = async (url: string, options?: { missingOk?: boolean }) => {
+      const build = Number(url.match(/mmsource-2\.0\.0-git(\d+)-linux/)?.[1] ?? Number.NaN)
+      if (!Number.isNaN(build) && DROPS[build] === null) {
+        b.calls.push(`missing ${url.split('/').pop()}`)
+        if (options?.missingOk) return null
+        throw new follow.Stop('resolve', `${url} answered 404`)
+      }
+      return download(url)
+    }
+    deps.metamodFacts = (path: string) =>
+      DROPS[Number(path.match(/git(\d+)/)?.[1])] ?? { build: null, commits: [] }
+    deps.github.compare = async (repo: string, base: string, head: string) => {
+      compared.push(`${repo} ${base}...${head.slice(0, 7)}`)
+      return compare
+    }
+    return { ...b, compared }
+  }
+  const dockerArg = (b: Box, name: string) =>
+    arg(b.committed.get('docker/cs2/Dockerfile') as string, name)
+
+  it('follows CounterStrikeSharp with Metamod unchanged when the submodule is the pinned build’s commit (git1483, not the newest git1491)', async () => {
+    const b = metamodBox(SUBMODULE_1_0_378, null)
+    const report = await follow.runFollow(options({ specs: { css: next }, auto: true }), b.deps)
+    expect(report.action).toBe('followed')
+    expect(report.bumps.map(bump => bump.spec)).toEqual(['css'])
+    expect(report.notes).toContain(
+      `Metamod:Source stays ${PINNED.metamod}: CounterStrikeSharp v${next} builds against metamod-source 170058a, which is the pinned build's own commit`,
+    )
+    expect(report.plan).toContain('Metamod:Source stays')
+    // The pinned drop was read for its commit; the newest drop was never fetched.
+    expect(b.calls).toContain('download mmsource-2.0.0-git1483-linux.tar.gz')
+    expect(b.calls).not.toContain('download mmsource-2.0.0-git1491-linux.tar.gz')
+    expect(b.compared).toEqual([])
+    expect(dockerArg(b, 'COUNTER_STRIKE_SHARP_VERSION')).toBe(next)
+    expect(dockerArg(b, 'METAMOD_VERSION')).toBe(PINNED.metamod)
+    expect(dockerArg(b, 'METAMOD_SHA256')).toBe(arg(TREE.dockerfile, 'METAMOD_SHA256'))
+  })
+
+  it('--auto: the watcher offers css and a newer Metamod drop, and only css moves', async () => {
+    const b = metamodBox(SUBMODULE_1_0_378, null, {
+      policy: 'patch',
+      game: {
+        build: { id: '1.42.0.1' },
+        upstream: [
+          {
+            repo: 'roflmuffin/CounterStrikeSharp',
+            pinned: PINNED.css,
+            latest: next,
+            publishedAt: null,
+          },
+          {
+            repo: 'alliedmodders/metamod-source',
+            pinned: PINNED.metamod,
+            latest: '2.0.0-git1491',
+            publishedAt: null,
+          },
+        ],
+        providers: [],
+        recent: [],
+      },
+    })
+    const report = await follow.runAuto(options({ auto: true }), b.deps)
+    expect(report.why).toBe(`the policy allows css@${next}`)
+    expect(report.waiting).toEqual([])
+    expect(report.follow?.action).toBe('followed')
+    expect(dockerArg(b, 'METAMOD_VERSION')).toBe(PINNED.metamod)
+  })
+
+  it('moves Metamod to the build that carries the submodule, counted off the pinned build and proven by the drop', async () => {
+    const b = metamodBox(EA513D8, { aheadBy: 6, behindBy: 0 })
+    const report = await follow.runFollow(options({ specs: { css: next } }), b.deps)
+    expect(report.action).toBe('followed')
+    expect(b.compared).toEqual([`alliedmodders/metamod-source 170058a...ea513d8`])
+    expect(report.bumps.map(bump => `${bump.spec}@${bump.to}`)).toEqual([
+      `css@${next}`,
+      'metamod@2.0.0-git1489',
+    ])
+    expect(report.notes.join('\n')).toMatch(
+      /metamod@1489: CounterStrikeSharp v\S+ builds against metamod-source ea513d8, which is git1489 by commit count \(git1483 is 170058a, and ea513d8 is 6 ahead\)/,
+    )
+    expect(dockerArg(b, 'METAMOD_VERSION')).toBe('2.0.0-git1489')
+    expect(dockerArg(b, 'METAMOD_SHA256')).toBe(SHA.metamod)
+    expect(b.calls).not.toContain('download mmsource-2.0.0-git1491-linux.tar.gz')
+  })
+
+  it('stops by name when the paired build is not in the drop, names the command, and says so on the issue once', async () => {
+    const b = metamodBox(EA513D8, { aheadBy: 2, behindBy: 0 })
+    let stop: (Error & { phase: string }) | null = null
+    try {
+      await follow.runFollow(options({ specs: { css: next, mam: '1.7.1' } }), b.deps)
+    } catch (error) {
+      stop = error as Error & { phase: string }
+    }
+    expect(stop?.phase).toBe('resolve')
+    expect(stop?.message).toContain('builds against metamod-source ea513d8, which is git1485')
+    expect(stop?.message).toContain('the drop has no mmsource-2.0.0-git1485-linux.tar.gz')
+    expect(stop?.message).toContain(`pnpm game:follow css@${next} metamod@1485 mam@1.7.1`)
+    expect(b.writes).toEqual([])
+    expect(b.calls).toContain('missing mmsource-2.0.0-git1485-linux.tar.gz')
+
+    // Unattended, the stop is a "waiting for a human" comment on the build's issue, once.
+    const game = {
+      build: { id: '1.42.0.1' },
+      upstream: [
+        {
+          repo: 'roflmuffin/CounterStrikeSharp',
+          pinned: PINNED.css,
+          latest: next,
+          publishedAt: null,
+        },
+      ],
+      providers: [],
+      recent: [],
+    }
+    const auto = metamodBox(EA513D8, { aheadBy: 2, behindBy: 0 }, { policy: 'patch', game })
+    await expect(follow.runAuto(options({ auto: true }), auto.deps)).rejects.toThrow(/git1485/)
+    expect(auto.comments).toHaveLength(1)
+    expect(auto.comments[0]?.body).toContain(
+      `**Waiting for a human:** \`pnpm game:follow --auto\` stopped at \`resolve\` following \`css@${next}\``,
+    )
+    expect(auto.comments[0]?.body).toContain(`pnpm game:follow css@${next} metamod@1485`)
+    expect(auto.comments[0]?.body).toContain(more.stopMarker({ css: next }, 'resolve'))
+
+    const again = metamodBox(
+      EA513D8,
+      { aheadBy: 2, behindBy: 0 },
+      { policy: 'patch', game, existingComments: [auto.comments[0]?.body ?? ''] },
+    )
+    await expect(follow.runAuto(options({ auto: true }), again.deps)).rejects.toThrow(/git1485/)
+    expect(again.comments).toEqual([])
+  })
+
+  it('stops by name when GitHub cannot say which build carries the submodule', async () => {
+    const b = metamodBox(EA513D8, null)
+    await expect(follow.runFollow(options({ specs: { css: next } }), b.deps)).rejects.toThrow(
+      /metamod-source ea513d8, which is not the pinned build's commit, and GitHub did not compare it with git1483 \(170058a\).*pnpm game:follow css@\S+ metamod@NNNN/,
+    )
+  })
+
+  it('still holds a named metamod@NNNN to the release’s submodule', async () => {
+    const b = metamodBox(SUBMODULE_1_0_378, null)
+    await expect(
+      follow.runFollow(options({ specs: { css: next, metamod: '2.0.0-git1491' } }), b.deps),
+    ).rejects.toThrow(
+      /builds against metamod-source 170058a, and the drop mmsource-2.0.0-git1491 was built from c5cad5a/,
+    )
+  })
+
+  it('counts a build off two commits exactly, merges included', () => {
+    expect(more.metamodBuildFromCompare(1483, { aheadBy: 8, behindBy: 0 })).toBe(1491)
+    expect(more.metamodBuildFromCompare(1491, { aheadBy: 0, behindBy: 8 })).toBe(1483)
+    expect(more.metamodBuildFromCompare(1483, null)).toBeNull()
+    expect(more.manualFollowCommand({ css: '1.0.382', mam: '1.7.6' }, 1488)).toBe(
+      'pnpm game:follow css@1.0.382 metamod@1488 mam@1.7.6',
+    )
+  })
+})
+
+describe('the template check before the push: "cannot check" is not "somebody’s hand" (2026-11-26)', () => {
+  type CheckRun = { code: number; result: Record<string, unknown> | null }
+  /** A box whose `dathost:image --check` answers each of `checks` in turn, recording what it was run with. */
+  const checkBox = (checks: CheckRun[], over: Record<string, unknown> = {}) => {
+    const b = box(over)
+    const runs: { label: string; args: string[]; env: Record<string, string> | null }[] = []
+    const deps = b.deps as unknown as Record<string, unknown>
+    const run = b.deps.run
+    deps.run = async (
+      label: string,
+      command: string,
+      args: string[],
+      opts: { capture?: boolean; env?: Record<string, string> } = {},
+    ) => {
+      runs.push({ label, args, env: opts.env ?? null })
+      if (label === 'dathost:image --check') {
+        b.calls.push(`run ${label}`)
+        const next = checks.shift() ?? { code: 0, result: { ok: true, findings: [], unable: null } }
+        return { code: next.code, stdout: next.result ? JSON.stringify(next.result) : '' }
+      }
+      return run(label, command, args)
+    }
+    return { ...b, runs }
+  }
+  const unable = (code: string, reason: string): CheckRun => ({
+    code: more.CHECK_UNABLE_EXIT,
+    result: { ok: false, problems: [reason], findings: [], unable: { code, reason } },
+  })
+  const red = (
+    findings: { kind: string; problem: string }[],
+    pins: Record<string, string> | null = null,
+  ): CheckRun => ({
+    code: 1,
+    result: {
+      ok: false,
+      problems: findings.map(f => f.problem),
+      findings,
+      unable: null,
+      template: { pins, revision: 'f4c175e' },
+    },
+  })
+  const NO_IMAGE =
+    'the image ghcr.io/ezpug/ezpug-iron/cs2:dev is not on this box — build it with `pnpm cs2:build`, or point `--tree` at an artifact tree that already exists'
+  const stopOf = async (b: { deps: unknown }) => {
+    try {
+      await follow.runFollow(
+        options({ specs: { mam: '1.7.1' } }),
+        b.deps as Record<string, unknown>,
+      )
+    } catch (error) {
+      return error as Error & { phase: string }
+    }
+    return null
+  }
+
+  it('builds this tree’s image under a tag of its own when the box has none, checks with it, and follows', async () => {
+    const b = checkBox([unable('no-image', NO_IMAGE)])
+    const report = await follow.runFollow(options({ specs: { mam: '1.7.1' } }), b.deps)
+    expect(report.action).toBe('followed')
+    const before = b.runs.findIndex(r => r.label === 'pnpm verify')
+    const early = b.runs.slice(0, before).map(r => r.label)
+    expect(early).toEqual([
+      'dathost:image --check',
+      'cs2:build (for the check)',
+      'dathost:image --check',
+      'docker image rm (the check image)',
+      'check-pins',
+    ])
+    // Built before the homes were written, under the private tag, and checked with it.
+    expect(b.runs[1]?.env).toEqual({ EZPUG_IRON_CS2_IMAGE: more.CHECK_IMAGE })
+    expect(b.runs[2]?.args).toEqual([
+      'scripts/dathost-image.mjs',
+      '--check',
+      '--json',
+      '--image',
+      more.CHECK_IMAGE,
+    ])
+    expect(b.writes.length).toBeGreaterThan(0)
+  })
+
+  it('says it cannot check, never that a hand is on the template, when it still cannot look', async () => {
+    const b = checkBox([unable('no-account', 'no Dathost account: set EZPUG_IRON_DATHOST_EMAIL')])
+    const stop = await stopOf(b)
+    expect(stop?.phase).toBe('template-check')
+    expect(stop?.message).toMatch(
+      /^cannot check the template, so nothing is pushed onto it: no Dathost account/,
+    )
+    expect(stop?.message).not.toMatch(/somebody’s hand/)
+    expect(b.writes).toEqual([])
+
+    const failed = checkBox([unable('no-image', NO_IMAGE)], {
+      codes: { 'cs2:build (for the check)': 1 },
+    })
+    const second = await stopOf(failed)
+    expect(second?.message).toMatch(
+      /cannot check the template.*`pnpm cs2:build` of this tree failed/,
+    )
+    expect(failed.writes).toEqual([])
+  })
+
+  it('stops on a hand, by its findings (#13)', async () => {
+    const b = checkBox([
+      red([
+        {
+          kind: 'hand',
+          problem:
+            "addons/counterstrikesharp/api/CounterStrikeSharp.API.dll on the template is not this tree's file",
+        },
+        { kind: 'game', problem: 'gameinfo.gi on the template is not the game’s own file' },
+      ]),
+    ])
+    const stop = await stopOf(b)
+    expect(stop?.phase).toBe('template-check')
+    expect(stop?.message).toMatch(
+      /somebody’s hand is on it \(like #13\): addons\/counterstrikesharp\/api\/CounterStrikeSharp\.API\.dll/,
+    )
+    expect(b.writes).toEqual([])
+  })
+
+  it('pushes over what the push puts right — a gameinfo.gi the update moved, another commit’s plugins — and says so', async () => {
+    const b = checkBox([
+      red([
+        { kind: 'game', problem: 'gameinfo.gi on the template is not the game’s own file' },
+        { kind: 'stale', problem: 'the template was built from 8f3acd8, this tree is f4c175e' },
+      ]),
+    ])
+    const report = await follow.runFollow(options({ specs: { mam: '1.7.1' } }), b.deps)
+    expect(report.action).toBe('followed')
+    expect(report.notes.join('\n')).toMatch(
+      /gameinfo\.gi is not today's game's .* the push puts it right/,
+    )
+    expect(report.notes.join('\n')).toMatch(
+      /as last pushed, from other plugin bytes \(the template was built from 8f3acd8/,
+    )
+    expect(b.comments[0]?.body).toContain('the push puts it right')
+  })
+
+  it('takes pins that are exactly this follow’s as an earlier run’s own push, and stops on anybody else’s', async () => {
+    const after = {
+      metamod: PINNED.metamod,
+      counterstrikesharp: PINNED.css,
+      matchzy: arg(TREE.dockerfile, 'MATCHZY_VERSION') as string,
+      multiaddonmanager: '1.7.1',
+    }
+    const own = checkBox([
+      red(
+        [
+          {
+            kind: 'pins',
+            problem: 'the template carries multiaddonmanager 1.7.1, docker/cs2/Dockerfile pins 1.7',
+          },
+        ],
+        after,
+      ),
+    ])
+    const report = await follow.runFollow(options({ specs: { mam: '1.7.1' } }), own.deps)
+    expect(report.action).toBe('followed')
+    expect(report.notes.join('\n')).toMatch(/already carries this follow's pins/)
+
+    const theirs = checkBox([
+      red(
+        [
+          {
+            kind: 'pins',
+            problem: 'the template carries multiaddonmanager 1.8, docker/cs2/Dockerfile pins 1.7',
+          },
+        ],
+        {
+          ...after,
+          multiaddonmanager: '1.8',
+        },
+      ),
+    ])
+    const stop = await stopOf(theirs)
+    expect(stop?.phase).toBe('template-check')
+    expect(stop?.message).toMatch(
+      /the template carries .*multiaddonmanager 1\.8.*pushed from another tree/,
+    )
+    expect(theirs.writes).toEqual([])
+  })
+
+  it('after the push, "could not check" is said as such', async () => {
+    const b = checkBox([
+      { code: 0, result: { ok: true, findings: [], unable: null } },
+      unable('error', 'Dathost answered 502 four times'),
+    ])
+    const stop = await stopOf(b)
+    expect(stop?.phase).toBe('dathost:image')
+    expect(stop?.message).toBe(
+      'the template was refreshed and could not be checked afterwards: Dathost answered 502 four times',
+    )
+  })
+})
+
+describe('--auto judges a move from the tree’s pin, not the deployment’s', () => {
+  it('follows nothing the tree already carries, and never bumps a tree backwards', async () => {
+    const game = (latest: string) => ({
+      build: { id: '1.42.0.1' },
+      upstream: [
+        // The deployed orchestrator still says 1.0.378: the tree was bumped by hand and not deployed.
+        { repo: 'roflmuffin/CounterStrikeSharp', pinned: '1.0.378', latest, publishedAt: null },
+      ],
+      providers: [],
+      recent: [],
+    })
+    const releaseOf = async (_spec: string, version: string) =>
+      fictional(`v${version}`, '* fix: Game Update 1.42.0.1')
+    const pins = { css: '1.0.381', metamod: PINNED.metamod, mam: PINNED.mam, matchzy: null }
+    const same = await more.autoDecision({
+      policy: 'patch',
+      game: game('1.0.381'),
+      releaseOf,
+      pins,
+    })
+    expect(same).toMatchObject({ action: 'nothing', specs: {}, waiting: [] })
+    const behind = await more.autoDecision({
+      policy: 'patch',
+      game: game('1.0.380'),
+      releaseOf,
+      pins,
+    })
+    expect(behind).toMatchObject({ action: 'nothing', specs: {}, waiting: [] })
+    const ahead = await more.autoDecision({
+      policy: 'patch',
+      game: game('1.0.382'),
+      releaseOf,
+      pins,
+    })
+    expect(ahead).toMatchObject({ action: 'follow', specs: { css: '1.0.382' } })
+  })
+
+  it('an unattended stop at verify is one "waiting for a human" comment, not one a tick', async () => {
+    const game = {
+      build: { id: '1.42.0.1' },
+      upstream: [
+        { repo: 'Source2ZE/MultiAddonManager', pinned: '1.7', latest: '1.7.1', publishedAt: null },
+      ],
+      providers: [],
+      recent: [],
+    }
+    const b = box({ policy: 'patch', game, codes: { 'pnpm verify': 1 } })
+    await expect(follow.runAuto(options({ auto: true }), b.deps)).rejects.toThrow(
+      /pnpm verify is red/,
+    )
+    expect(b.comments).toHaveLength(1)
+    expect(b.comments[0]?.body).toContain('stopped at `verify` following `mam@1.7.1`')
+    expect(b.comments[0]?.body).toContain('Nothing was committed or pushed')
+
+    const again = box({
+      policy: 'patch',
+      game,
+      codes: { 'pnpm verify': 1 },
+      existingComments: [b.comments[0]?.body ?? ''],
+    })
+    await expect(follow.runAuto(options({ auto: true }), again.deps)).rejects.toThrow(
+      /pnpm verify is red/,
+    )
+    expect(again.comments).toEqual([])
+  })
+})
+
+describe('a canary’s verdict is not replayed by the timer', () => {
+  it('a red Dathost canary stops once, says so on the issue, and the next tick plays nothing', async () => {
+    const game = () => ({
+      build: { id: '1.42.0.1' },
+      upstream: [
+        { repo: 'Source2ZE/MultiAddonManager', pinned: '1.7', latest: '1.7.1', publishedAt: null },
+      ],
+      providers: [],
+      recent: [],
+    })
+    const b = box({ policy: 'patch', game: game(), canaryVerdicts: { plain: 'red', hud: 'green' } })
+    await expect(follow.runAuto(options({ auto: true }), b.deps)).rejects.toThrow(
+      /the Dathost canary is red/,
+    )
+    expect(b.comments).toHaveLength(1)
+    expect(b.comments[0]?.body).toContain('stopped at `canary` following `mam@1.7.1`')
+    expect(b.comments[0]?.body).toContain('The template was refreshed with the new pins')
+    expect(b.comments[0]?.body).toContain('run `pnpm game:follow mam@1.7.1` by hand')
+
+    // The next tick: the issue holds the verdict, so no build, no boot, no rental.
+    const next = box({
+      policy: 'patch',
+      game: game(),
+      existingComments: [b.comments[0]?.body ?? ''],
+    })
+    const report = await follow.runAuto(options({ auto: true }), next.deps)
+    expect(report.action).toBe('waiting')
+    expect(report.follow).toBeNull()
+    expect(report.why).toMatch(/mam@1\.7\.1 stopped at canary before .* not replayed unattended/)
+    expect(next.calls.filter(c => c.startsWith('run ') || c.startsWith('canary '))).toEqual([])
+    expect(next.comments).toEqual([])
   })
 })
