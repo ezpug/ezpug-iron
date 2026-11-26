@@ -834,6 +834,32 @@ would have run. MultiAddonManager 1.7.1 had shipped the night before, a patch by
 rule, and one assisted run followed it (`docs/pins.md`'s row and PRD-10's progress line
 name the proof and the cents).
 
+**The proof must survive the bump (`pnpm pins:drill`).** The verb rewrites the homes and
+*then* runs `pnpm verify`, so a test that reads a live pin and compares it with something
+recorded for one version (a release fixture, a sha, a literal row) is a follow that can
+never pass its own proof. On 2026-11-26 the hand bump to CounterStrikeSharp 1.0.381 found
+two: `game-follow.test.ts` built its tree from the live Dockerfile against 1.0.378's
+fixtures, and the watcher's fake Metamod drop was the literal of the day's pin. The rules
+since:
+
+- `game-follow.test.ts` runs on **frozen homes** (`scripts/__fixtures__/game-follow/homes/`,
+  the four texts byte for byte at 33ebc74: CSS 1.0.378, git1483, MAM 1.7), consistent with
+  the release fixtures beside them. A new release fixture is recorded against that tree, or
+  the tree is re-frozen with all of them at once; never read the live homes there.
+- A test that does read a live home (or `GAME_PINS`) reads whatever is pinned and asserts
+  shape or agreement, never a number: `cs2-image.test.ts`, `image-script.test.ts` and
+  `smoke-script.test.ts` derive the pin from the Dockerfile, the watcher's tests from
+  `GAME_PINS`, and a fake's default is the pin (`fake-feeds.ts`). `check-pins` compares homes
+  with homes, and `SdkInfoTests` holds the restored assembly to the props.
+- `pnpm pins:drill` (`scripts/pins-drill.mjs`, run on every verify by
+  `apps/orchestrator/src/pins-drill.test.ts`, about 6 s) copies the working tree, rewrites
+  its homes with the follow's own `planHomes` to a fictional next patch of CSS, Metamod and
+  MultiAddonManager, and runs `check-pins` and every test file that names a home, imports
+  `GAME_PINS` or names a script that reads a home, inside the copy. Red names the file and
+  the assertion. `--keep` leaves the copy for a look. It does not run `dotnet`: a fictional
+  CounterStrikeSharp cannot be restored from NuGet, which is that check doing its job, and
+  `*.extended.test.ts` stays out (`pnpm game:rehearse` derives everything from `GAME_PINS`).
+
 ### When a provider dies on a Saturday
 
 Dathost is down, or the venue's uplink is, and there are people waiting. In order, and none
