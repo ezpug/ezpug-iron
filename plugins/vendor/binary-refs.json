@@ -4,12 +4,12 @@
   "plugins": [
     {
       "id": "MatchZy-Enhanced",
-      "source": {"kind":"release","arg":"MATCHZY","version":"1.4.32-ezpug.1","sha256":"508199c0e8fd8e0cbc7be34f448eacdfaf6c79eee1933003818d4545eed2a717","url":"https://github.com/ezpug/MatchZy-Enhanced/releases/download/v1.4.32-ezpug.1/MatchZy-1.4.32-ezpug.1.zip"},
+      "source": {"kind":"release","arg":"MATCHZY","version":"1.4.32-ezpug.2","sha256":"1e27a97bda0db14e403d22cba408aea43907246275ac204a8711cbecddd653fb","url":"https://github.com/ezpug/MatchZy-Enhanced/releases/download/v1.4.32-ezpug.2/MatchZy-1.4.32-ezpug.2.zip"},
       "assemblies": [
         {
           "file": "plugins/disabled/MatchZy/MatchZy.dll",
           "assembly": "MatchZy",
-          "builtAgainst": "1.0.342.0",
+          "builtAgainst": "1.0.381.0",
           "types": [
             {"type":"CounterStrikeSharp.API.Api","uses":0},
             {"type":"CounterStrikeSharp.API.ConVarFlags","uses":0},
@@ -92,7 +92,8 @@
             {"type":"CounterStrikeSharp.API.Modules.Commands.CommandInfo","uses":0},
             {"type":"CounterStrikeSharp.API.Modules.Commands.CommandInfo+CommandListenerCallback","uses":0},
             {"type":"CounterStrikeSharp.API.Modules.Commands.CommandUsage","uses":0},
-            {"type":"CounterStrikeSharp.API.Modules.Cvars.ConVar","uses":0},
+            {"type":"CounterStrikeSharp.API.Modules.Cvars.ConVarBase","uses":0},
+            {"type":"CounterStrikeSharp.API.Modules.Cvars.ConVar`1","uses":0},
             {"type":"CounterStrikeSharp.API.Modules.Cvars.FakeConVar`1","uses":0},
             {"type":"CounterStrikeSharp.API.Modules.Cvars.Validators.IValidator`1","uses":0},
             {"type":"CounterStrikeSharp.API.Modules.Events.EventPlayerChat","uses":0},
@@ -312,11 +313,12 @@
             {"type":"CounterStrikeSharp.API.Modules.Commands.CommandInfo","kind":"method","name":"ReplyToCommand","signature":"instance void (string)","uses":30,"display":"CounterStrikeSharp.API.Modules.Commands.CommandInfo::ReplyToCommand instance void (string)"},
             {"type":"CounterStrikeSharp.API.Modules.Commands.CommandInfo","kind":"method","name":"get_ArgCount","signature":"instance int ()","uses":25,"display":"CounterStrikeSharp.API.Modules.Commands.CommandInfo::get_ArgCount instance int ()"},
             {"type":"CounterStrikeSharp.API.Modules.Commands.CommandInfo","kind":"method","name":"get_ArgString","signature":"instance string ()","uses":28,"display":"CounterStrikeSharp.API.Modules.Commands.CommandInfo::get_ArgString instance string ()"},
-            {"type":"CounterStrikeSharp.API.Modules.Cvars.ConVar","kind":"method","name":"Find","signature":"CounterStrikeSharp.API.Modules.Cvars.ConVar (string)","uses":35,"display":"CounterStrikeSharp.API.Modules.Cvars.ConVar::Find CounterStrikeSharp.API.Modules.Cvars.ConVar (string)"},
-            {"type":"CounterStrikeSharp.API.Modules.Cvars.ConVar","kind":"method","name":"GetPrimitiveValue","signature":"instance <1> !!0& ()","uses":33,"display":"CounterStrikeSharp.API.Modules.Cvars.ConVar::GetPrimitiveValue instance <1> !!0& ()"},
-            {"type":"CounterStrikeSharp.API.Modules.Cvars.ConVar","kind":"method","name":"SetValue","signature":"instance <1> void (!!0)","uses":16,"display":"CounterStrikeSharp.API.Modules.Cvars.ConVar::SetValue instance <1> void (!!0)"},
-            {"type":"CounterStrikeSharp.API.Modules.Cvars.ConVar","kind":"method","name":"get_StringValue","signature":"instance string ()","uses":4,"display":"CounterStrikeSharp.API.Modules.Cvars.ConVar::get_StringValue instance string ()"},
-            {"type":"CounterStrikeSharp.API.Modules.Cvars.ConVar","kind":"method","name":"get_Type","signature":"instance CounterStrikeSharp.API.ConVarType ()","uses":2,"display":"CounterStrikeSharp.API.Modules.Cvars.ConVar::get_Type instance CounterStrikeSharp.API.ConVarType ()"},
+            {"type":"CounterStrikeSharp.API.Modules.Cvars.ConVarBase","kind":"method","name":"As","signature":"instance <1> CounterStrikeSharp.API.Modules.Cvars.ConVar`1<!!0> ()","uses":2,"display":"CounterStrikeSharp.API.Modules.Cvars.ConVarBase::As instance <1> CounterStrikeSharp.API.Modules.Cvars.ConVar`1<!!0> ()"},
+            {"type":"CounterStrikeSharp.API.Modules.Cvars.ConVarBase","kind":"method","name":"get_Type","signature":"instance CounterStrikeSharp.API.ConVarType ()","uses":2,"display":"CounterStrikeSharp.API.Modules.Cvars.ConVarBase::get_Type instance CounterStrikeSharp.API.ConVarType ()"},
+            {"type":"CounterStrikeSharp.API.Modules.Cvars.ConVarBase","kind":"method","name":"get_ValueAsString","signature":"instance string ()","uses":4,"display":"CounterStrikeSharp.API.Modules.Cvars.ConVarBase::get_ValueAsString instance string ()"},
+            {"type":"CounterStrikeSharp.API.Modules.Cvars.ConVar`1","kind":"method","name":"Find","signature":"CounterStrikeSharp.API.Modules.Cvars.ConVar`1<!0> (string)","uses":29,"display":"CounterStrikeSharp.API.Modules.Cvars.ConVar`1::Find CounterStrikeSharp.API.Modules.Cvars.ConVar`1<!0> (string)"},
+            {"type":"CounterStrikeSharp.API.Modules.Cvars.ConVar`1","kind":"method","name":"get_Value","signature":"instance !0 ()","uses":26,"display":"CounterStrikeSharp.API.Modules.Cvars.ConVar`1::get_Value instance !0 ()"},
+            {"type":"CounterStrikeSharp.API.Modules.Cvars.ConVar`1","kind":"method","name":"set_Value","signature":"instance void (!0)","uses":7,"display":"CounterStrikeSharp.API.Modules.Cvars.ConVar`1::set_Value instance void (!0)"},
             {"type":"CounterStrikeSharp.API.Modules.Cvars.FakeConVar`1","kind":"method","name":".ctor","signature":"instance void (string, string, !0, CounterStrikeSharp.API.ConVarFlags, CounterStrikeSharp.API.Modules.Cvars.Validators.IValidator`1<!0>[])","uses":60,"display":"CounterStrikeSharp.API.Modules.Cvars.FakeConVar`1::.ctor instance void (string, string, !0, CounterStrikeSharp.API.ConVarFlags, CounterStrikeSharp.API.Modules.Cvars.Validators.IValidator`1<!0>[])"},
             {"type":"CounterStrikeSharp.API.Modules.Cvars.FakeConVar`1","kind":"method","name":"get_Value","signature":"instance !0 ()","uses":165,"display":"CounterStrikeSharp.API.Modules.Cvars.FakeConVar`1::get_Value instance !0 ()"},
             {"type":"CounterStrikeSharp.API.Modules.Cvars.FakeConVar`1","kind":"method","name":"set_Value","signature":"instance void (!0)","uses":13,"display":"CounterStrikeSharp.API.Modules.Cvars.FakeConVar`1::set_Value instance void (!0)"},

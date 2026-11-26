@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { matchRequestSchema } from '@ezpug/match-api'
+import { sql } from 'drizzle-orm'
 import { describe, expect, it } from 'vitest'
+import { gsltTokens } from '../db/schema'
 import { useTestDatabase } from '../db/testing'
 import { createPostgresKeyStore } from '../keys/postgres-store'
 import { hashToken, mintToken } from '../tokens'
@@ -390,6 +392,13 @@ describe('the match store contract', () => {
         webhookSecrets: [],
         createdAt: at(),
       })
+      // The GSLT pool is one per database, not per deployment, and the
+      // contract reads all of it (an empty pool claims nothing). Suites that
+      // commit into it (`game.extended.test.ts` mints accounts) would race
+      // this read, so the pool is held for this transaction: their writes
+      // wait for the rollback, and their committed rows are gone in here only.
+      await tx.execute(sql`lock table ${gsltTokens} in share row exclusive mode`)
+      await tx.delete(gsltTokens)
       // This run's own deployment (T21c): the rollback hides this suite's
       // writes from its neighbours, and the stamp hides theirs from it.
       await contract(createPostgresMatchStore(tx, { deployment: database.namespace }), key.key.id)

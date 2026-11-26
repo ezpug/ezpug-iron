@@ -329,6 +329,14 @@ export function useTestDatabase(options: { applicationName?: string } = {}): Tes
  * pointer and not a reference).
  */
 export async function sweepNamespace(db: IronDatabase, namespace: string): Promise<void> {
+  // One transaction, the namespace's matches locked first: a late writer (an
+  // event a closing orchestrator still appends) then waits for the sweep and
+  // fails on its own foreign key, instead of landing between the events'
+  // delete and the matches' and failing the sweep (2026-11-26).
+  await db.transaction(tx => sweepNamespaceIn(tx, namespace))
+}
+
+async function sweepNamespaceIn(db: IronTransaction, namespace: string): Promise<void> {
   // The game's tables hang off nothing but the deployment (PRD-10 T2), and
   // the suites that stand a whole orchestrator name theirs after the
   // namespace — so the namespace is the deployment here.
@@ -351,7 +359,11 @@ export async function sweepNamespace(db: IronDatabase, namespace: string): Promi
       : eq(table.deployment, namespace)
 
   const matchIds = (
-    await db.select({ id: schema.matches.id }).from(schema.matches).where(ours(schema.matches))
+    await db
+      .select({ id: schema.matches.id })
+      .from(schema.matches)
+      .where(ours(schema.matches))
+      .for('update')
   ).map(row => row.id)
   if (matchIds.length > 0) {
     await db
