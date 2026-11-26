@@ -12,8 +12,12 @@
 // named phases, each printed as it runs: the homes (`docker/cs2/Dockerfile`'s
 // `ARG`s with their shas fetched and verified, `plugins/Directory.Build.props`,
 // the orchestrator's `GAME_PINS`, the `docs/pins.md` rows rewritten from a
-// template with the release's title and date) → `check-pins` → `pnpm verify`
-// → `pnpm cs2:build` → `pnpm cs2:canary` (the image, on the dev node) →
+// template with the release's title and date) → `check-pins` → `plugins` (a
+// CounterStrikeSharp bump's plugin build, read by diagnostic: CS0618 alone is a
+// downgrade with a tracking issue, anything else a stop; then the vendored
+// binaries' recorded references) → `pnpm verify` → `pnpm cs2:build` → `compat`
+// (every plugin in that image against its own CounterStrikeSharp, `pnpm
+// css:compat --image`) → `pnpm cs2:canary` (the image, on the dev node) →
 // `pnpm dathost:image` and `--check` (the template) → the orchestrator's own
 // canary (`POST /v1/fleet/game/canary`), waited for → `chore(pins): …`
 // committed, never pushed → a comment on the build's issue.
@@ -57,6 +61,7 @@ import { dirname, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseEnv } from 'node:util'
+import { DOWNGRADE_LABEL, OBSOLETE, readDowngrade, withDowngrade } from './check-downgrades.mjs'
 import {
   describeLaneLock,
   LANE_LOCK_PATH,
@@ -66,6 +71,7 @@ import {
   takeLaneLock,
   wallClock,
 } from './cs2-lane-lock.mjs'
+import { compatVerdict } from './css-compat.mjs'
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -84,9 +90,15 @@ export const PHASES = [
   'template-check',
   'homes',
   'check-pins',
+  // Only when CounterStrikeSharp moves: the plugin build read by diagnostic (a
+  // CS0618-only failure is downgraded, anything else stops), then the vendored
+  // binaries' recorded references against the API it restored.
+  'plugins',
   'verify',
   'lane',
   'cs2:build',
+  // Every plugin assembly in the image just built, against the API in it.
+  'compat',
   'cs2:canary',
   'dathost:image',
   'canary',
@@ -192,6 +204,12 @@ const HELP = `game:follow — bump a server-side pin, prove it, commit it (PRD-1
   --trailer <line>       a trailer line for the chore(pins) commit (repeatable)
   --json                 print the report as JSON
   --help
+
+  A CounterStrikeSharp bump builds the plugins first (phase plugins): a build red
+  on CS0618 (obsolete) alone writes the scoped downgrade into
+  plugins/Directory.Build.props, opens its tracking issue and goes on; any other
+  error stops. Phase compat proves every plugin in the built image links against
+  its CounterStrikeSharp (pnpm css:compat --image) before anything ships.
 
 Exit 0 followed or nothing to do, 1 stopped (by name), 2 usage.`
 
@@ -741,8 +759,9 @@ export function renderPlan(plan) {
 }
 
 /** The phases a run with these options goes through, in order. */
-export function phasesFor(options) {
+export function phasesFor(options, bumps = []) {
   return PHASES.filter(phase => {
+    if (phase === 'plugins') return bumps.some(bump => bump.spec === 'css')
     if (phase === 'cs2:canary') return options.target !== 'template'
     if (phase === 'dathost:image' || phase === 'canary' || phase === 'template-check')
       return options.target !== 'image'
@@ -1160,6 +1179,322 @@ async function waitForVerdict(deps, run, label) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// The plugins against a new CounterStrikeSharp (decision 39 as amended 2026-11-26)
+// ---------------------------------------------------------------------------
+
+/** The plugin build a follow reads by diagnostic: the solution `pnpm verify` builds, with its flags. */
+export const PLUGINS_BUILD = [
+  'build',
+  'plugins/EZPug.sln',
+  '-warnaserror',
+  '--nologo',
+  '-v',
+  'quiet',
+]
+
+/**
+ * Every diagnostic in an MSBuild log, once each (the log prints each one twice):
+ * `{ file, line, column, severity, code, message }`, `file` relative to `root`
+ * when it is under it, null for a diagnostic with no location (NuGet's, MSBuild's).
+ */
+export function parseBuildDiagnostics(log, root = repo) {
+  const located =
+    /^\s*(.+?)\((\d+),(\d+)(?:,\d+,\d+)?\): (error|warning) ([A-Za-z]+\d+): (.*?)(?: \[[^\]]+\])?\s*$/
+  const unlocated = /^\s*(?:(.+?) : )?(error|warning) ([A-Za-z]+\d+): (.*?)(?: \[[^\]]+\])?\s*$/
+  const prefix = `${root.replace(/\/+$/, '')}/`
+  const seen = new Map()
+  for (const text of String(log ?? '').split('\n')) {
+    let diagnostic = null
+    const at = text.match(located)
+    if (at) {
+      const [, file, line, column, severity, code, message] = at
+      diagnostic = {
+        file: file.startsWith(prefix) ? file.slice(prefix.length) : file,
+        line: Number(line),
+        column: Number(column),
+        severity,
+        code,
+        message,
+      }
+    } else {
+      const bare = text.match(unlocated)
+      if (bare) {
+        const [, origin, severity, code, message] = bare
+        const file = origin && origin !== 'MSBUILD' ? origin : null
+        diagnostic = {
+          file: file?.startsWith(prefix) ? file.slice(prefix.length) : file,
+          line: null,
+          column: null,
+          severity,
+          code,
+          message,
+        }
+      }
+    }
+    if (diagnostic === null) continue
+    const key = `${diagnostic.file}(${diagnostic.line},${diagnostic.column}) ${diagnostic.severity} ${diagnostic.code} ${diagnostic.message}`
+    if (!seen.has(key)) seen.set(key, diagnostic)
+  }
+  return [...seen.values()]
+}
+
+/** `plugins/X.cs:12:5`, or the code alone for a diagnostic with no file. */
+export const diagnosticSite = d =>
+  d.file === null ? d.code : `${d.file}${d.line === null ? '' : `:${d.line}:${d.column}`}`
+
+/**
+ * **The plugin build, read.** `green` (exit 0; `obsolete` still lists any CS0618
+ * the build printed as a warning), `obsolete-only` (it failed, and every error is
+ * CS0618: the one failure a follow may downgrade), or `red` with `why`.
+ */
+export function buildVerdict({ code, stdout }, root = repo) {
+  const diagnostics = parseBuildDiagnostics(stdout, root)
+  const errors = diagnostics.filter(d => d.severity === 'error')
+  const obsolete = diagnostics.filter(d => d.code === OBSOLETE)
+  if (code === 0) return { state: 'green', errors: [], obsolete, why: null }
+  const others = errors.filter(d => d.code !== OBSOLETE)
+  if (errors.length > 0 && others.length === 0)
+    return { state: 'obsolete-only', errors, obsolete, why: null }
+  const lastLine =
+    String(stdout ?? '')
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .pop() ?? ''
+  return {
+    state: 'red',
+    errors,
+    obsolete,
+    why:
+      others.length > 0
+        ? `${others.length} error${others.length === 1 ? '' : 's'} that ${others.length === 1 ? 'is' : 'are'} not ${OBSOLETE}, first ` +
+          others
+            .slice(0, 3)
+            .map(d => `${diagnosticSite(d)} ${d.code}: ${d.message}`)
+            .join('; ')
+        : `dotnet build exited ${code} and printed no diagnostic (${lastLine || 'no output'})`,
+  }
+}
+
+/** The tracking issue's title: what a second run looks for before it opens another. */
+export const trackingIssueTitle = version =>
+  `${OBSOLETE} under CounterStrikeSharp ${version}: obsolete call sites to move`
+
+/** The marker a tracking issue (and every later note on it) carries. */
+export const trackingMarker = version => `game:follow ${OBSOLETE} ${version}`
+
+/** `'X' is obsolete: 'message'` → the message upstream wrote. */
+const obsoleteMessage = d => d.message.match(/is obsolete: '(.*)'$/)?.[1] ?? d.message
+
+/**
+ * The tracking issue a downgrade names: every obsolete call site from the build
+ * log, the CounterStrikeSharp version, and upstream's own words about it (the
+ * `[Obsolete]` messages, and the release notes' lines that say obsolete or
+ * deprecated).
+ */
+export function trackingIssueBody({ bump, sites }) {
+  const release = bump.release
+  const messages = [...new Set(sites.map(obsoleteMessage))]
+  const notes = String(release?.body ?? '')
+    .split('\n')
+    .map(line => line.trim())
+    .filter(line => /obsolete|deprecat/i.test(line))
+    .slice(0, 12)
+  const tag = UPSTREAMS.css.tag(bump.to)
+  const lines = [
+    `**${OBSOLETE} under CounterStrikeSharp ${bump.to}.** \`pnpm game:follow\` moved CounterStrikeSharp ` +
+      `\`${bump.from}\` → \`${bump.to}\`${release?.html_url ? ` (${release.html_url})` : ''}, and the plugins failed ` +
+      `to build on ${OBSOLETE} alone: APIs this tree calls are marked \`[Obsolete]\`. A deprecation costs nothing on a ` +
+      'server tonight, so the follow wrote a scoped downgrade into `plugins/Directory.Build.props` ' +
+      `(the \`${DOWNGRADE_LABEL}\` group, which names this issue) and went on (decision 39, amended 2026-11-26).`,
+    '',
+    `**What to do:** move every call site below, delete the \`${DOWNGRADE_LABEL}\` group from ` +
+      '`plugins/Directory.Build.props`, and close this issue. While the group outlives this issue, ' +
+      '`pnpm verify` is red (`scripts/check-downgrades.mjs`).',
+    '',
+    `**The call sites (${sites.length}):**`,
+    ...sites.map(d => `- \`${diagnosticSite(d)}\`: ${d.message}`),
+    '',
+    "**Upstream's deprecation notes:**",
+    ...messages.map(message => `- \`[Obsolete]\`: "${message}"`),
+    ...(notes.length > 0
+      ? [`- The release notes of ${tag}:`, ...notes.map(line => `  > ${line}`)]
+      : [
+          `- The release notes of ${tag} say nothing about it; the \`[Obsolete]\` messages are upstream's whole word.`,
+        ]),
+    '',
+    `<!-- ${trackingMarker(bump.to)} -->`,
+  ]
+  return lines.join('\n')
+}
+
+/**
+ * **`plugins`**: the build a CounterStrikeSharp bump has to survive, read by
+ * diagnostic before `pnpm verify` runs it. A failure that is CS0618 and nothing
+ * else is the one a follow may downgrade: the tracking issue is found or opened,
+ * the group naming it is written into the props (a home, so a later stop puts
+ * it back), and the build must then be green. Then the recorded references of the
+ * vendored binaries against the API the build restored. The tracking issue this
+ * run opened or reused goes into `held.tracking` at once, so a stop anywhere after
+ * it (in here or later) can say so on it.
+ */
+async function provePlugins({ bump, options, deps, report, held }) {
+  const build = () => deps.run('plugins build', 'dotnet', PLUGINS_BUILD, { capture: true })
+  let verdict = buildVerdict(await build())
+  let tracking = null
+  const props = deps.tree.read('plugins/Directory.Build.props')
+  const existing = readDowngrade(props)
+  if (verdict.state === 'red')
+    throw new Stop(
+      'plugins',
+      `the plugins do not build against CounterStrikeSharp ${bump.to}: ${verdict.why}`,
+    )
+  if (verdict.state === 'obsolete-only') {
+    const sites = verdict.errors
+    const count = `${sites.length} call site${sites.length === 1 ? '' : 's'}`
+    if (!deps.github.enabled)
+      throw new Stop(
+        'plugins',
+        `the plugins fail only on ${OBSOLETE} (obsolete) against CounterStrikeSharp ${bump.to} (${count}), ` +
+          'and with no EZPUG_IRON_GITHUB_TOKEN there is no tracking issue for a downgrade to name, so it is not written',
+      )
+    const title = trackingIssueTitle(bump.to)
+    tracking = await deps.github.issueFor(title)
+    held.tracking = tracking
+    if (tracking) deps.say(`plugins: the tracking issue is already open: ${tracking.url}`)
+    else {
+      tracking = await deps.github.openIssue(title, trackingIssueBody({ bump, sites }))
+      if (!tracking)
+        throw new Stop(
+          'plugins',
+          `the plugins fail only on ${OBSOLETE} against CounterStrikeSharp ${bump.to} (${count}), and GitHub ` +
+            'refused the tracking issue, so no downgrade is written',
+        )
+      held.tracking = tracking
+      deps.say(`plugins: opened the tracking issue ${tracking.url}`)
+    }
+    deps.tree.write(
+      'plugins/Directory.Build.props',
+      withDowngrade(props, { issue: tracking.number, repo: deps.env.githubRepo, version: bump.to }),
+    )
+    deps.say(`plugins: ${OBSOLETE} downgraded to a warning, tracking #${tracking.number}`)
+    report.downgrade = {
+      issue: tracking.number,
+      url: tracking.url,
+      sites: sites.length,
+      version: bump.to,
+    }
+    report.notes.push(
+      `${OBSOLETE} downgraded to a warning: CounterStrikeSharp ${bump.to} marks ${count} in plugins/ obsolete, ` +
+        `tracking #${tracking.number} (${tracking.url}), which lists them; the follow went on (decision 39, amended 2026-11-26)`,
+    )
+    verdict = buildVerdict(await build())
+    if (verdict.state !== 'green')
+      throw new Stop(
+        'plugins',
+        `the plugins still do not build against CounterStrikeSharp ${bump.to} with ${OBSOLETE} downgraded: ${verdict.why ?? verdict.state}`,
+      )
+  } else if (existing && verdict.obsolete.length > 0) {
+    // A downgrade already stands: say what this version adds to it, once, on its issue.
+    const count = `${verdict.obsolete.length} ${OBSOLETE} warning${verdict.obsolete.length === 1 ? '' : 's'}`
+    report.notes.push(
+      `${OBSOLETE} stays a warning under the downgrade for #${existing.issue}: ${count} under CounterStrikeSharp ${bump.to}`,
+    )
+    if (deps.github.enabled && existing.issue !== null) {
+      const marker = trackingMarker(bump.to)
+      const comments = await deps.github.comments(existing.issue).catch(() => [])
+      if (!comments.some(body => body.includes(marker)))
+        await deps.github.comment(
+          existing.issue,
+          [
+            `**Under CounterStrikeSharp ${bump.to}** (\`pnpm game:follow\`), the downgrade still stands, with ${count}:`,
+            ...verdict.obsolete.map(d => `- \`${diagnosticSite(d)}\`: ${d.message}`),
+            '',
+            `<!-- ${marker} -->`,
+          ].join('\n'),
+        )
+    }
+  }
+
+  const recorded = compatVerdict(
+    await deps.run('css:compat (recorded)', 'node', ['scripts/css-compat.mjs', '--json'], {
+      capture: true,
+    }),
+  )
+  if (recorded.state === 'unable')
+    throw new Stop(
+      'plugins',
+      `cannot judge the vendored binaries' recorded references against CounterStrikeSharp ${bump.to}: ${recorded.why}`,
+    )
+  if (recorded.state === 'red')
+    throw await stopOnIssue(
+      deps,
+      options,
+      new Stop(
+        'plugins',
+        `a vendored plugin no longer links against CounterStrikeSharp ${bump.to} ` +
+          `(its recorded references, plugins/vendor/binary-refs.json): ${recorded.unresolved.slice(0, 5).join('; ')}` +
+          (recorded.unresolved.length > 5 ? `; and ${recorded.unresolved.length - 5} more` : ''),
+      ),
+    )
+}
+
+/**
+ * **`compat`**: every plugin and shared assembly in the image `cs2:build` just
+ * wrote, against the API in that image (`pnpm css:compat --image`). Red stops
+ * the follow before a server boots it; obsolete references are noted.
+ */
+async function proveCompat({ options, deps, report }) {
+  const compat = compatVerdict(
+    await deps.run('css:compat', 'node', ['scripts/css-compat.mjs', '--image', '--json'], {
+      capture: true,
+    }),
+  )
+  if (compat.state === 'unable')
+    throw new Stop(
+      'compat',
+      `cannot prove the image's plugins link against its CounterStrikeSharp: ${compat.why}`,
+    )
+  if (compat.state === 'red')
+    throw await stopOnIssue(
+      deps,
+      options,
+      new Stop(
+        'compat',
+        `a plugin in the image no longer links against its CounterStrikeSharp (a server would fail to load it): ` +
+          compat.unresolved.slice(0, 5).join('; ') +
+          (compat.unresolved.length > 5 ? `; and ${compat.unresolved.length - 5} more` : ''),
+      ),
+    )
+  report.compat = compat.line
+  report.notes.push(compat.line)
+  if (compat.obsolete.length > 0)
+    report.notes.push(
+      `obsolete API in the image's plugins, still linking: ${compat.obsolete
+        .map(
+          o =>
+            `${o.file} ${o.references} references (${o.uses} uses; ${o.top.slice(0, 2).join(', ')})`,
+        )
+        .join('; ')}`,
+    )
+}
+
+/**
+ * An assisted run's stop on the build's issue, once (an unattended one is
+ * `runAuto`'s, which comments every stop). Resolves with the stop to throw.
+ */
+async function stopOnIssue(deps, options, stop) {
+  if (!options.auto && !options.dryRun)
+    await commentOnce(
+      deps,
+      stopMarker(options.specs, stop.phase),
+      stopComment({ specs: options.specs, stop, auto: false }),
+      `game:follow stopped (${stop.phase})`,
+    ).catch(failure => deps.say(`no issue comment: ${failure.message}`))
+  return stop
+}
+
 /** The one line a canary verdict adds to a proof. */
 const canaryProof = (label, verdict) =>
   `${label} ${verdict.state} on build ${verdict.build} (attempt ${verdict.attempt})` +
@@ -1173,7 +1508,8 @@ const canaryProof = (label, verdict) =>
  * - `github`: `{ release(repo, tag), submoduleSha(repo, path, ref), metamodLatest(),
  *   compare(repo, base, head) → { aheadBy, behindBy } | null,
  *   issueFor(titlePrefix) → { number, url } | null, comments(number) → string[],
- *   comment(number, body) → boolean, enabled }`
+ *   comment(number, body) → boolean, openIssue(title, body) → { number, url } | null,
+ *   enabled }`
  * - `download(url, { missingOk })` → `{ sha256, path }`, or null for a 404 when
  *   `missingOk`; `metamodFacts(path)` → `{ build, commits }`
  * - `run(label, command, args, { capture, env })` → `{ code, stdout }`
@@ -1198,6 +1534,10 @@ export async function runFollow(options, deps) {
     commit: null,
     issue: null,
     notes: [],
+    /** The CS0618 downgrade this run wrote: `{ issue, url, sites, version }`, or null. */
+    downgrade: null,
+    /** The image's `css:compat` line, once the phase ran. */
+    compat: null,
   }
   const phase = name => {
     report.phases.push(name)
@@ -1234,7 +1574,7 @@ export async function runFollow(options, deps) {
     to: b.to,
     sha256: b.sha256 ?? null,
   }))
-  const phases = phasesFor(options)
+  const phases = phasesFor(options, bumps)
   if (bumps.length === 0) {
     say(`nothing to do: ${notes.join('; ') || 'every home already carries what was named'}`)
     report.plan = renderPlan({
@@ -1317,6 +1657,7 @@ export async function runFollow(options, deps) {
   let owned = false
   let stopRefreshing = null
   let target = options.target
+  const held = { tracking: null }
   try {
     for (const home of homes) if (home.before !== home.after) deps.tree.write(home.path, home.after)
     wrote = true
@@ -1330,6 +1671,12 @@ export async function runFollow(options, deps) {
     phase('check-pins')
     if ((await deps.run('check-pins', 'node', ['scripts/check-pins.mjs'])).code !== 0)
       throw new Stop('check-pins', 'docs/pins.md and the homes disagree after the rewrite')
+
+    const css = bumps.find(bump => bump.spec === 'css')
+    if (css) {
+      phase('plugins')
+      await provePlugins({ bump: css, options, deps, report, held })
+    }
 
     phase('verify')
     if ((await deps.run('pnpm verify', 'pnpm', ['verify'])).code !== 0)
@@ -1364,6 +1711,9 @@ export async function runFollow(options, deps) {
     if ((await deps.run('cs2:build', 'pnpm', ['cs2:build'])).code !== 0)
       throw new Stop('cs2:build', 'the CS2 image did not build')
     report.image = 'rebuilt'
+
+    phase('compat')
+    await proveCompat({ options, deps, report })
 
     if (target !== 'template') {
       phase('cs2:canary')
@@ -1463,6 +1813,15 @@ export async function runFollow(options, deps) {
             : '')
         : 'no canary played'
     const proven = planHomes(tree, bumps, { day: deps.day, proof })
+    // The plan is made from the tree as it was; the downgrade `plugins` wrote rides on top.
+    if (report.downgrade !== null)
+      for (const home of proven)
+        if (home.path === 'plugins/Directory.Build.props')
+          home.after = withDowngrade(home.after, {
+            issue: report.downgrade.issue,
+            repo: deps.env.githubRepo,
+            version: report.downgrade.version,
+          })
     for (const home of proven)
       if (home.before !== home.after) deps.tree.write(home.path, home.after)
     const message = commitMessage({
@@ -1481,6 +1840,23 @@ export async function runFollow(options, deps) {
     if (wrote && report.commit === null) {
       deps.tree.restore(HOMES)
       say('the homes are back at the last commit')
+    }
+    const tracking = held.tracking
+    if (
+      tracking !== null &&
+      report.commit === null &&
+      error instanceof Stop &&
+      deps.github.enabled
+    ) {
+      // The issue stays open for the next run, which finds it by its title.
+      await deps.github
+        .comment(
+          tracking.number,
+          `**Not committed yet:** \`pnpm game:follow ${specLine(options.specs)}\` stopped at \`${error.phase}\` ` +
+            `after writing this downgrade, so the tree is back at its last commit and carries none: ${error.message}\n\n` +
+            '_The next follow of this version finds this issue and names it again._',
+        )
+        .catch(failure => say(`no comment on #${tracking.number}: ${failure.message}`))
     }
     if (report.template === 'refreshed' || report.template === 'proven') {
       if (error instanceof Stop) error.templateRefreshed = true
@@ -1682,9 +2058,9 @@ export async function runAuto(options, deps) {
 export const stopMarker = (specs, phase) => `${WAITING_MARKER} stop ${specLine(specs)} ${phase}`
 
 /** The "waiting for a human" comment an unattended stop leaves on the build's issue. */
-export function stopComment({ specs, stop }) {
+export function stopComment({ specs, stop, auto = true }) {
   const lines = [
-    `**Waiting for a human:** \`pnpm game:follow --auto\` stopped at \`${stop.phase}\` following \`${specLine(specs)}\`: ${stop.message.replace(/\.\s*$/, '')}.`,
+    `**Waiting for a human:** \`pnpm game:follow${auto ? ' --auto' : ''}\` stopped at \`${stop.phase}\` following \`${specLine(specs)}\`: ${stop.message.replace(/\.\s*$/, '')}.`,
     '',
     stop.templateRefreshed
       ? '_The template was refreshed with the new pins before the stop and now disagrees with the tree; `pnpm cs2:build && pnpm dathost:image` from the tree puts the committed pins back. Nothing was committed._'
@@ -1692,7 +2068,9 @@ export function stopComment({ specs, stop }) {
     '',
     CANARY_PHASES.includes(stop.phase)
       ? `_A canary judged these pins, so the timer does not play them again: once settled, run \`pnpm game:follow ${specLine(specs)}\` by hand (PRD-10 T5, decision 39)._`
-      : `_The timer tries again every 30 minutes and says nothing more here about this stop (PRD-10 T5, decision 39)._`,
+      : auto
+        ? `_The timer tries again every 30 minutes and says nothing more here about this stop (PRD-10 T5, decision 39)._`
+        : '_Said once; a later run that stops the same way says nothing more here (PRD-10 T5, decision 39)._',
     `<!-- ${stopMarker(specs, stop.phase)} -->`,
   ]
   return lines.join('\n')
@@ -1898,6 +2276,20 @@ function realDeps(options) {
           `/repos/${env.githubRepo}/issues/${number}/comments?per_page=100`,
         )
         return (comments ?? []).map(comment => String(comment.body ?? ''))
+      },
+      openIssue: async (title, body) => {
+        const response = await fetch(`https://api.github.com/repos/${env.githubRepo}/issues`, {
+          method: 'POST',
+          headers: { ...githubHeaders, 'content-type': 'application/json' },
+          body: JSON.stringify({ title, body }),
+          signal: AbortSignal.timeout(20_000),
+        })
+        if (!response.ok) {
+          say(`GitHub refused the issue "${title}": ${response.status}`)
+          return null
+        }
+        const issue = await response.json()
+        return { number: issue.number, url: issue.html_url }
       },
       comment: async (number, body) => {
         const response = await fetch(

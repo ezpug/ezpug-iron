@@ -63,6 +63,8 @@ type Report = {
   commit: string | null
   issue: { commented: boolean; number?: number } | null
   notes: string[]
+  downgrade: { issue: number; url: string; sites: number; version: string } | null
+  compat: string | null
 }
 type AutoReport = {
   action: string
@@ -206,7 +208,14 @@ function box(over: Record<string, unknown> = {}) {
   const committed = new Map(files)
   const writes: string[] = []
   const comments: { number: number; body: string }[] = []
+  const opened: { title: string; body: string }[] = []
   const lines: string[] = []
+  // The plugin builds a CounterStrikeSharp bump runs, in order; green when the list runs out.
+  const pluginBuilds = [...((over.pluginBuilds as { code: number; stdout: string }[]) ?? [])]
+  const compatOut = {
+    recorded: (over.compatRecorded as string) ?? COMPAT_GREEN,
+    image: (over.compatImage as string) ?? COMPAT_GREEN,
+  }
   const codes: Record<string, number> = {
     'dathost:image --check': 0,
     'check-pins': 0,
@@ -287,12 +296,23 @@ function box(over: Record<string, unknown> = {}) {
       metamodLatest: async () => (over.metamodLatest as string) ?? '2.0.0-git1483',
       issueFor: async (prefix: string) => {
         calls.push(`issueFor ${prefix}`)
+        if (prefix.startsWith('CS0618 '))
+          return (over.trackingOpen as boolean)
+            ? { number: 56, url: 'https://github.com/ezpug/ezpug-iron/issues/56' }
+            : null
         return { number: 14, url: 'https://github.com/ezpug/ezpug-iron/issues/14' }
       },
       comments: async () => existingComments,
       comment: async (number: number, body: string) => {
         comments.push({ number, body })
         return true
+      },
+      openIssue: async (title: string, body: string) => {
+        calls.push(`openIssue ${title}`)
+        opened.push({ title, body })
+        return (over.openIssueRefused as boolean)
+          ? null
+          : { number: 57, url: 'https://github.com/ezpug/ezpug-iron/issues/57' }
       },
     },
     download: async (url: string) => {
@@ -311,6 +331,11 @@ function box(over: Record<string, unknown> = {}) {
       calls.push(
         `run ${label}${label === 'cs2:canary' ? ` ${args.filter(a => a.startsWith('--')).join(' ')}` : ''}`,
       )
+      if (label === 'plugins build') return pluginBuilds.shift() ?? { code: 0, stdout: '' }
+      if (label === 'css:compat (recorded)')
+        return { code: compatCode(compatOut.recorded), stdout: compatOut.recorded }
+      if (label === 'css:compat')
+        return { code: compatCode(compatOut.image), stdout: compatOut.image }
       const code = codes[label] ?? 0
       if (label === 'cs2:canary') {
         if (code === 2)
@@ -365,7 +390,78 @@ function box(over: Record<string, unknown> = {}) {
       },
     },
   }
-  return { deps, calls, files, committed, writes, comments, lines }
+  return { deps, calls, files, committed, writes, comments, lines, opened }
+}
+
+/** `css:compat --json` as the tool prints it: green, with MatchZy's obsolete ConVar of 1.0.381. */
+const COMPAT_GREEN = JSON.stringify({
+  state: 'green',
+  api: 'CounterStrikeSharp.API',
+  apiVersion: '1.0.381.0',
+  unresolved: 0,
+  obsoleteReferences: 2,
+  obsoleteUses: 51,
+  assemblies: [
+    {
+      file: 'plugins/disabled/MatchZy/MatchZy.dll',
+      builtAgainst: '1.0.342.0',
+      unresolved: [],
+      obsolete: [
+        {
+          kind: 'method',
+          reference:
+            'CounterStrikeSharp.API.Modules.Cvars.ConVar::Find CounterStrikeSharp.API.Modules.Cvars.ConVar (string)',
+          message: 'Use ConVar<T> instead for type-safe access to ConVars.',
+          uses: 35,
+        },
+        {
+          kind: 'method',
+          reference:
+            'CounterStrikeSharp.API.Modules.Cvars.ConVar::SetValue instance <1> void (!!0)',
+          message: 'Use ConVar<T> instead for type-safe access to ConVars.',
+          uses: 16,
+        },
+      ],
+    },
+    {
+      file: 'plugins/disabled/RetakesPlugin/RetakesPlugin.dll',
+      builtAgainst: '1.0.369.0',
+      unresolved: [],
+      obsolete: [],
+    },
+  ],
+})
+/** The same, red: a member a release removed. */
+const COMPAT_RED = JSON.stringify({
+  state: 'red',
+  api: 'CounterStrikeSharp.API',
+  apiVersion: '1.0.382.0',
+  unresolved: 1,
+  obsoleteReferences: 0,
+  obsoleteUses: 0,
+  assemblies: [
+    {
+      file: 'plugins/disabled/MatchZy/MatchZy.dll',
+      builtAgainst: '1.0.342.0',
+      unresolved: [
+        {
+          kind: 'method',
+          reference:
+            'CounterStrikeSharp.API.Modules.Cvars.ConVar::Find CounterStrikeSharp.API.Modules.Cvars.ConVar (string)',
+          why: 'CounterStrikeSharp.API 1.0.382.0 has no method Find on CounterStrikeSharp.API.Modules.Cvars.ConVar',
+          uses: 35,
+        },
+      ],
+      obsolete: [],
+    },
+  ],
+})
+const compatCode = (stdout: string): number => {
+  try {
+    return (JSON.parse(stdout) as { state?: string }).state === 'red' ? 1 : 0
+  } catch {
+    return 3
+  }
 }
 
 describe('the specs and the flags', () => {
@@ -790,6 +886,7 @@ describe('the run, on a faked box', () => {
       'verify',
       'lane',
       'cs2:build',
+      'compat',
       'cs2:canary',
       'dathost:image',
       'canary',
@@ -801,6 +898,7 @@ describe('the run, on a faked box', () => {
       'run check-pins',
       'run pnpm verify',
       'run cs2:build',
+      'run css:compat',
       'run cs2:canary --json --lock-token --rows',
       'run dathost:image',
       'run dathost:image --check',
@@ -1709,5 +1807,392 @@ describe('a canary’s verdict is not replayed by the timer', () => {
     expect(report.why).toMatch(/mam@1\.7\.1 stopped at canary before .* not replayed unattended/)
     expect(next.calls.filter(c => c.startsWith('run ') || c.startsWith('canary '))).toEqual([])
     expect(next.comments).toEqual([])
+  })
+})
+
+/**
+ * **A deprecation must not block a follow; a removal must** (the owner, 2026-11-26,
+ * decision 39 amended). CounterStrikeSharp 1.0.381 marked the untyped `ConVar`
+ * obsolete, `plugins/` builds with `-warnaserror`, and the crash fix of the night
+ * stopped at `verify` on CS0618 alone. Since: a CounterStrikeSharp bump builds the
+ * plugins first (`plugins`), a build red on CS0618 and nothing else writes the
+ * scoped downgrade naming a tracking issue it opens and goes on, any other error
+ * stops by name; the vendored binaries' recorded references are judged against
+ * the new API there, and every plugin in the built image against the image's own
+ * API (`compat`) before a canary boots it.
+ */
+describe('the plugins against a new CounterStrikeSharp (2026-11-26)', () => {
+  type Follow = typeof follow & {
+    PLUGINS_BUILD: string[]
+    parseBuildDiagnostics: (
+      log: string,
+      root?: string,
+    ) => {
+      file: string | null
+      line: number | null
+      column: number | null
+      severity: string
+      code: string
+      message: string
+    }[]
+    buildVerdict: (
+      result: { code: number; stdout: string },
+      root?: string,
+    ) => { state: string; errors: unknown[]; obsolete: unknown[]; why: string | null }
+    trackingIssueTitle: (version: string) => string
+    phasesFor: (options: Options, bumps?: { spec: string }[]) => string[]
+    stopComment: (input: { specs: Record<string, string>; stop: Error; auto?: boolean }) => string
+  }
+  const f = follow as Follow
+  const next = (() => {
+    const [a, b, c] = follow.versionTriple(PINNED.css) as number[]
+    return `${a}.${b}.${(c as number) + 1}`
+  })()
+  const nextRelease = fictional(
+    `v${next}`,
+    '* fix: Game Update 1.42.0.1\n* chore: mark the untyped ConVar as obsolete, use ConVar<T> (#1201)',
+  )
+  const OBSOLETE_MESSAGE = 'Use ConVar<T> instead for type-safe access to ConVars.'
+  const core = `${REPO}plugins/EZPug.Core/EZPug.Core.csproj`
+  /** How `dotnet build -warnaserror -v quiet` prints a diagnostic: twice, with the project after it. */
+  const log = (...diagnostics: string[]) =>
+    [...diagnostics, ...diagnostics, '', `    0 Warning(s)`, `    ${diagnostics.length} Error(s)`]
+      .map(line =>
+        line.includes(': error ') || line.includes(': warning ') ? `${line} [${core}]` : line,
+      )
+      .join('\n')
+  const OBSOLETE_SITES = [
+    `${REPO}plugins/EZPug.Core/World/CounterStrikeWorld.cs(41,23): error CS0618: 'ConVar' is obsolete: '${OBSOLETE_MESSAGE}'`,
+    `${REPO}plugins/EZPug.Core/CorePlugin.cs(212,17): error CS0618: 'ConVar.Find(string)' is obsolete: '${OBSOLETE_MESSAGE}'`,
+  ]
+  const RED_ONLY_ON_CS0618 = { code: 1, stdout: log(...OBSOLETE_SITES) }
+  const cssBox = (over: Record<string, unknown> = {}) =>
+    box({
+      submoduleSha: SUBMODULE_1_0_378,
+      releases: { ...RELEASES, [`roflmuffin/CounterStrikeSharp#v${next}`]: nextRelease },
+      ...over,
+    })
+  const runs = async (b: ReturnType<typeof box>, opts: Partial<Options> = {}) =>
+    follow.runFollow(options({ specs: { css: next }, ...opts }), b.deps)
+  const stopsWith = async (b: ReturnType<typeof box>, opts: Partial<Options> = {}) => {
+    let stop: (Error & { phase: string }) | null = null
+    try {
+      await runs(b, opts)
+    } catch (error) {
+      stop = error as Error & { phase: string }
+    }
+    expect(stop).toBeInstanceOf(follow.Stop)
+    return stop as Error & { phase: string }
+  }
+  const props = (b: ReturnType<typeof box>) =>
+    b.committed.get('plugins/Directory.Build.props') as string
+
+  it('reads an MSBuild log by diagnostic, once each, relative to the repo', () => {
+    const diagnostics = f.parseBuildDiagnostics(
+      log(
+        ...OBSOLETE_SITES,
+        `${REPO}plugins/EZPug.Core/X.cs(3,1): error CS0246: The type or namespace name 'Gone' could not be found`,
+        `${REPO}plugins/EZPug.Core/EZPug.Core.csproj : error NU1102: Unable to find package CounterStrikeSharp.API with version (>= 9.9.9)`,
+      ),
+      REPO,
+    )
+    expect(diagnostics.map(d => `${d.file}:${d.line}:${d.column} ${d.severity} ${d.code}`)).toEqual(
+      [
+        'plugins/EZPug.Core/World/CounterStrikeWorld.cs:41:23 error CS0618',
+        'plugins/EZPug.Core/CorePlugin.cs:212:17 error CS0618',
+        'plugins/EZPug.Core/X.cs:3:1 error CS0246',
+        'plugins/EZPug.Core/EZPug.Core.csproj:null:null error NU1102',
+      ],
+    )
+    expect(diagnostics[1]?.message).toBe(`'ConVar.Find(string)' is obsolete: '${OBSOLETE_MESSAGE}'`)
+  })
+
+  it('judges a build: green, red on CS0618 alone, or red with the first other error named', () => {
+    expect(f.buildVerdict({ code: 0, stdout: '' }, REPO).state).toBe('green')
+    expect(f.buildVerdict(RED_ONLY_ON_CS0618, REPO)).toMatchObject({ state: 'obsolete-only' })
+    const mixed = f.buildVerdict(
+      {
+        code: 1,
+        stdout: log(
+          ...OBSOLETE_SITES,
+          `${REPO}plugins/EZPug.Core/X.cs(3,1): error CS1061: 'ConVar' does not contain a definition for 'Flags'`,
+        ),
+      },
+      REPO,
+    )
+    expect(mixed.state).toBe('red')
+    expect(mixed.why).toBe(
+      "1 error that is not CS0618, first plugins/EZPug.Core/X.cs:3:1 CS1061: 'ConVar' does not contain a definition for 'Flags'",
+    )
+    // A failure that printed nothing readable is red, never a downgrade.
+    expect(f.buildVerdict({ code: 1, stdout: 'Build FAILED.\n' }, REPO)).toMatchObject({
+      state: 'red',
+      why: 'dotnet build exited 1 and printed no diagnostic (Build FAILED.)',
+    })
+  })
+
+  it('plans the plugins phase only when CounterStrikeSharp moves', () => {
+    expect(f.phasesFor(options(), [{ spec: 'mam' }])).not.toContain('plugins')
+    const phases = f.phasesFor(options(), [{ spec: 'css' }, { spec: 'metamod' }])
+    expect(phases.slice(phases.indexOf('check-pins'), phases.indexOf('verify') + 1)).toEqual([
+      'check-pins',
+      'plugins',
+      'verify',
+    ])
+    expect(phases.slice(phases.indexOf('cs2:build'), phases.indexOf('cs2:canary') + 1)).toEqual([
+      'cs2:build',
+      'compat',
+      'cs2:canary',
+    ])
+  })
+
+  it('a build red on CS0618 alone: opens the tracking issue, writes the downgrade naming it, proceeds, says so in the commit and on the build issue', async () => {
+    const b = cssBox({ pluginBuilds: [RED_ONLY_ON_CS0618, { code: 0, stdout: '' }] })
+    const report = await runs(b, { trailers: ['Co-Authored-By: T <t@x>'] })
+
+    expect(report.action).toBe('followed')
+    expect(report.phases.slice(3, 7)).toEqual(['homes', 'check-pins', 'plugins', 'verify'])
+    expect(b.calls.filter(c => c.startsWith('run ')).slice(1, 6)).toEqual([
+      'run check-pins',
+      'run plugins build',
+      'run plugins build',
+      'run css:compat (recorded)',
+      'run pnpm verify',
+    ])
+    // The tracking issue: every call site, the version, upstream's own words.
+    expect(b.calls).toContain(
+      `openIssue CS0618 under CounterStrikeSharp ${next}: obsolete call sites to move`,
+    )
+    const issue = b.opened[0]?.body as string
+    expect(issue).toContain(`**CS0618 under CounterStrikeSharp ${next}.**`)
+    expect(issue).toContain(`\`${PINNED.css}\` → \`${next}\``)
+    expect(issue).toContain('**The call sites (2):**')
+    expect(issue).toContain(
+      `- \`plugins/EZPug.Core/World/CounterStrikeWorld.cs:41:23\`: 'ConVar' is obsolete: '${OBSOLETE_MESSAGE}'`,
+    )
+    expect(issue).toContain(
+      `- \`plugins/EZPug.Core/CorePlugin.cs:212:17\`: 'ConVar.Find(string)' is obsolete`,
+    )
+    expect(issue).toContain(`- \`[Obsolete]\`: "${OBSOLETE_MESSAGE}"`)
+    expect(issue).toContain(
+      '  > * chore: mark the untyped ConVar as obsolete, use ConVar<T> (#1201)',
+    )
+    // The downgrade is committed with the pins, scoped and naming its issue.
+    expect(props(b)).toContain(
+      `<CounterStrikeSharpApiVersion>${next}</CounterStrikeSharpApiVersion>`,
+    )
+    expect(props(b)).toContain('<PropertyGroup Label="game:follow CS0618 downgrade">')
+    expect(props(b)).toContain(
+      '<WarningsNotAsErrors>$(WarningsNotAsErrors);CS0618</WarningsNotAsErrors>',
+    )
+    expect(props(b)).toContain('Tracking: #57 (https://github.com/ezpug/ezpug-iron/issues/57)')
+    expect(props(b)).not.toMatch(/<!--(?:(?!-->)[\s\S])*--(?!>)/) // XML: no "--" inside a comment
+    expect(report.downgrade).toEqual({
+      issue: 57,
+      url: 'https://github.com/ezpug/ezpug-iron/issues/57',
+      sites: 2,
+      version: next,
+    })
+    const note = `CS0618 downgraded to a warning: CounterStrikeSharp ${next} marks 2 call sites in plugins/ obsolete, tracking #57`
+    expect(b.calls.find(c => c.startsWith('message '))).toBe(
+      `message chore(pins): CounterStrikeSharp ${next}`,
+    )
+    const build = b.comments.find(c => c.number === 14)?.body as string
+    expect(build).toContain(note)
+    expect(report.notes.join('\n')).toContain(note)
+  })
+
+  it('reuses a tracking issue an earlier run of the same version opened, and opens none', async () => {
+    const b = cssBox({ pluginBuilds: [RED_ONLY_ON_CS0618], trackingOpen: true })
+    const report = await runs(b)
+    expect(report.downgrade).toMatchObject({ issue: 56 })
+    expect(b.calls.find(c => c.startsWith('openIssue '))).toBeUndefined()
+    expect(props(b)).toContain('Tracking: #56 (https://github.com/ezpug/ezpug-iron/issues/56)')
+  })
+
+  it('any other error stops the follow by name, CS0618 beside it or not, and writes no downgrade', async () => {
+    const b = cssBox({
+      pluginBuilds: [
+        {
+          code: 1,
+          stdout: log(
+            ...OBSOLETE_SITES,
+            `${REPO}plugins/EZPug.Core/X.cs(3,1): error CS1061: 'ConVar' does not contain a definition for 'Flags'`,
+          ),
+        },
+      ],
+    })
+    const stop = await stopsWith(b)
+    expect(stop.phase).toBe('plugins')
+    expect(stop.message).toBe(
+      `the plugins do not build against CounterStrikeSharp ${next}: 1 error that is not CS0618, first plugins/EZPug.Core/X.cs:3:1 CS1061: 'ConVar' does not contain a definition for 'Flags'`,
+    )
+    expect(b.opened).toEqual([])
+    expect(b.files.get('plugins/Directory.Build.props')).toBe(TREE.props)
+    expect(b.calls).not.toContain('run pnpm verify')
+  })
+
+  it('without a GitHub token there is no issue to name, so CS0618 stays an error and the follow stops', async () => {
+    const b = cssBox({ pluginBuilds: [RED_ONLY_ON_CS0618], githubEnabled: false })
+    const stop = await stopsWith(b)
+    expect(stop.phase).toBe('plugins')
+    expect(stop.message).toMatch(
+      /fail only on CS0618 .* \(2 call sites\), and with no EZPUG_IRON_GITHUB_TOKEN/,
+    )
+    expect(b.files.get('plugins/Directory.Build.props')).toBe(TREE.props)
+  })
+
+  it('a build still red with the downgrade stops, puts the props back and says so on the tracking issue', async () => {
+    const b = cssBox({ pluginBuilds: [RED_ONLY_ON_CS0618, RED_ONLY_ON_CS0618] })
+    const stop = await stopsWith(b)
+    expect(stop.phase).toBe('plugins')
+    expect(stop.message).toMatch(/still do not build .* with CS0618 downgraded/)
+    expect(b.files.get('plugins/Directory.Build.props')).toBe(TREE.props)
+    const note = b.comments.find(c => c.number === 57)?.body as string
+    expect(note).toMatch(
+      /^\*\*Not committed yet:\*\* `pnpm game:follow css@.*` stopped at `plugins`/,
+    )
+  })
+
+  it('a downgrade already standing: CS0618 warnings are noted, once, on its issue', async () => {
+    const downgraded = (await import(`${REPO}scripts/check-downgrades.mjs`)) as {
+      withDowngrade: (
+        props: string,
+        input: { issue: number; repo: string; version: string },
+      ) => string
+    }
+    const b = cssBox({
+      pluginBuilds: [
+        { code: 0, stdout: log(OBSOLETE_SITES[0]?.replace(': error ', ': warning ') as string) },
+      ],
+    })
+    b.files.set(
+      'plugins/Directory.Build.props',
+      downgraded.withDowngrade(TREE.props, {
+        issue: 50,
+        repo: 'ezpug/ezpug-iron',
+        version: PINNED.css,
+      }),
+    )
+    const report = await runs(b)
+    expect(report.action).toBe('followed')
+    expect(report.downgrade).toBeNull()
+    expect(report.notes).toContain(
+      `CS0618 stays a warning under the downgrade for #50: 1 CS0618 warning under CounterStrikeSharp ${next}`,
+    )
+    expect(b.comments.find(c => c.number === 50)?.body).toContain(
+      `- \`plugins/EZPug.Core/World/CounterStrikeWorld.cs:41:23\`: 'ConVar' is obsolete`,
+    )
+  })
+
+  it('a vendored binary whose recorded references no longer resolve stops before verify, by name, and says so on the build issue', async () => {
+    const b = cssBox({ compatRecorded: COMPAT_RED })
+    const stop = await stopsWith(b)
+    expect(stop.phase).toBe('plugins')
+    expect(stop.message).toBe(
+      `a vendored plugin no longer links against CounterStrikeSharp ${next} (its recorded references, plugins/vendor/binary-refs.json): ` +
+        'plugins/disabled/MatchZy/MatchZy.dll: method CounterStrikeSharp.API.Modules.Cvars.ConVar::Find CounterStrikeSharp.API.Modules.Cvars.ConVar (string) — ' +
+        'CounterStrikeSharp.API 1.0.382.0 has no method Find on CounterStrikeSharp.API.Modules.Cvars.ConVar',
+    )
+    expect(b.calls).not.toContain('run pnpm verify')
+    const comment = b.comments.find(c => c.number === 14)?.body as string
+    expect(comment).toMatch(/^\*\*Waiting for a human:\*\* `pnpm game:follow` stopped at `plugins`/)
+    expect(comment).toContain('<!-- game:follow waiting stop css@')
+  })
+
+  it('a plugin in the built image that no longer links stops at compat: no boots, no template push', async () => {
+    const b = box({ compatImage: COMPAT_RED })
+    let stop: (Error & { phase: string }) | null = null
+    try {
+      await follow.runFollow(options({ specs: { mam: '1.7.1' } }), b.deps)
+    } catch (error) {
+      stop = error as Error & { phase: string }
+    }
+    expect(stop?.phase).toBe('compat')
+    expect(stop?.message).toMatch(
+      /^a plugin in the image no longer links against its CounterStrikeSharp \(a server would fail to load it\): plugins\/disabled\/MatchZy\/MatchZy\.dll: method .*ConVar::Find/,
+    )
+    expect(b.calls.find(c => c.startsWith('run cs2:canary'))).toBeUndefined()
+    expect(b.calls).not.toContain('run dathost:image')
+    expect(b.calls).toContain('release tok-mine')
+    expect(b.files.get('docker/cs2/Dockerfile')).toBe(TREE.dockerfile)
+    expect(b.comments.find(c => c.number === 14)?.body).toMatch(/stopped at `compat`/)
+  })
+
+  it('unattended, a compat stop is the one "waiting for a human" comment runAuto leaves', async () => {
+    const b = box({
+      policy: 'patch',
+      compatImage: COMPAT_RED,
+      game: {
+        build: { id: '1.41.9.2' },
+        upstream: [
+          {
+            repo: 'Source2ZE/MultiAddonManager',
+            pinned: PINNED.mam,
+            latest: '1.7.1',
+            publishedAt: '2026-10-23T23:12:21Z',
+          },
+        ],
+        providers: [],
+        recent: [],
+      },
+    })
+    await expect(follow.runAuto(options({ auto: true }), b.deps)).rejects.toMatchObject({
+      phase: 'compat',
+    })
+    const stops = b.comments.filter(c => c.body.includes('stopped at `compat`'))
+    expect(stops).toHaveLength(1)
+    expect(stops[0]?.body).toMatch(
+      /^\*\*Waiting for a human:\*\* `pnpm game:follow --auto` stopped/,
+    )
+  })
+
+  it('an image it cannot judge stops at compat as "cannot prove", never as a removal', async () => {
+    const b = box({ compatImage: '' })
+    let stop: (Error & { phase: string }) | null = null
+    try {
+      await follow.runFollow(options({ specs: { mam: '1.7.1' } }), b.deps)
+    } catch (error) {
+      stop = error as Error & { phase: string }
+    }
+    expect(stop?.phase).toBe('compat')
+    expect(stop?.message).toMatch(
+      /^cannot prove the image's plugins link against its CounterStrikeSharp/,
+    )
+  })
+
+  it('obsolete references in the image are noted in the commit and on the build issue, and the run goes on', async () => {
+    const b = box()
+    const report = await follow.runFollow(options({ specs: { mam: '1.7.1' } }), b.deps)
+    expect(report.action).toBe('followed')
+    const line =
+      'css:compat green on CounterStrikeSharp.API 1.0.381.0: 2 assemblies, 0 unresolved, 2 obsolete references (51 uses: MatchZy.dll 51)'
+    expect(report.compat).toBe(line)
+    expect(report.notes).toContain(line)
+    expect(report.notes.join('\n')).toContain(
+      "obsolete API in the image's plugins, still linking: plugins/disabled/MatchZy/MatchZy.dll 2 references (51 uses; " +
+        'CounterStrikeSharp.API.Modules.Cvars.ConVar::Find CounterStrikeSharp.API.Modules.Cvars.ConVar (string) ×35',
+    )
+    expect(b.comments.find(c => c.number === 14)?.body).toContain(line)
+    // The pins.md row's proof stays the canaries'.
+    const row = (b.committed.get('docs/pins.md') as string)
+      .split('\n')
+      .find(l => l.startsWith('| MultiAddonManager | ')) as string
+    expect(row).not.toContain('css:compat')
+  })
+
+  it('a MultiAddonManager bump builds no plugins of its own', async () => {
+    const b = box()
+    const report = await follow.runFollow(options({ specs: { mam: '1.7.1' } }), b.deps)
+    expect(report.phases).not.toContain('plugins')
+    expect(b.calls).not.toContain('run plugins build')
+  })
+
+  it('says an assisted stop as the assisted verb, an unattended one as --auto', () => {
+    const stop = new follow.Stop('compat', 'a plugin no longer links')
+    expect(f.stopComment({ specs: { mam: '1.7.1' }, stop, auto: false })).toMatch(
+      /^\*\*Waiting for a human:\*\* `pnpm game:follow` stopped at `compat`[\s\S]*_Said once;/,
+    )
+    expect(f.stopComment({ specs: { mam: '1.7.1' }, stop })).toMatch(/`pnpm game:follow --auto`/)
   })
 })
