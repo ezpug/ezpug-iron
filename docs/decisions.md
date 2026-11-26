@@ -188,7 +188,14 @@ it here.
     brought to the build within the wait — the lane, "no delta", no dev orchestrator — the
     follow goes onto the **template** alone, because that is what players sit on tonight,
     says so in the row and the issue, and the image waits for the dev-node canary and a
-    human. Not chosen:
+    human. **Amended 2026-11-26** (1.0.381 waited three days on two mislabelled stops):
+    unnamed, Metamod is the pinned build when the submodule is its commit, else the build
+    counted off it by GitHub's `compare`, never "the drop's newest"; the template's
+    `--check` names its kind, so "could not check" (exit 3) is never a hand, a
+    `gameinfo.gi` a CS2 update moved or another commit's plugin bytes are pushed over
+    (the push puts them right), and only a hand or another tree's pins stop the follow;
+    every unattended stop is the build issue's "waiting for a human", once, and a
+    canary's stop is not replayed by the timer for the same specs. Not chosen:
     - Following a minor by rules. A minor changes an API, and a human reads what.
     - A bump that edits one home. `check-pins` already refuses it; the verb makes the
       question moot.
