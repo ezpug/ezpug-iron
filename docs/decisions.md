@@ -195,7 +195,42 @@ it here.
     `gameinfo.gi` a CS2 update moved or another commit's plugin bytes are pushed over
     (the push puts them right), and only a hand or another tree's pins stop the follow;
     every unattended stop is the build issue's "waiting for a human", once, and a
-    canary's stop is not replayed by the timer for the same specs. Not chosen:
+    canary's stop is not replayed by the timer for the same specs. **Amended again
+    2026-11-26, the owner's two decisions** (1.0.381 marked the untyped `ConVar`
+    obsolete, and `plugins/`'s `-warnaserror` stopped the crash fix of the night on a
+    deprecation that cost nothing). *A deprecation must not block a follow; a removal
+    must.* In a `game:follow` run only, a bump that moves CounterStrikeSharp builds the
+    plugins before `verify` (phase `plugins`). When that build fails on CS0618 diagnostics
+    and nothing else, the follow opens (or finds) a tracking issue. The issue lists every
+    obsolete call site from the build log, the version and upstream's deprecation notes.
+    The follow then writes one scoped downgrade into `plugins/Directory.Build.props` (a
+    `game:follow CS0618 downgrade` group holding `WarningsNotAsErrors` CS0618, its comment
+    naming the issue), goes on, and says so in the commit and on the build's issue. Any
+    other error stops the follow as before. Outside a follow CS0618 stays an error, and
+    `scripts/check-downgrades.mjs` (in `pnpm lint`) refuses any other downgrade and goes
+    red when the named issue is closed while the group stands. Without a token or the
+    network it says "cannot check" and stays green. *Prove vendored binaries link against
+    the new CounterStrikeSharp before anything ships.* `plugins/EZPug.CssCompat` reads
+    each prebuilt plugin's type and member references into `CounterStrikeSharp.API` with
+    System.Reflection.Metadata and resolves them against an API assembly. A reference that
+    no longer resolves is a hard failure; one to an `[Obsolete]` member is a counted
+    warning. It runs in three places. Phase `compat` checks every assembly of the built
+    image against the image's own API, after `cs2:build` and before a boot or a push; red
+    stops with the references named and an issue comment. Phase `plugins` checks the
+    recorded references against the new API before `verify`. `pnpm verify` checks
+    `plugins/vendor/binary-refs.json` against the restored pin, offline, because a binary's
+    references are a function of its sha-pinned bytes and `check-pins` holds each record
+    to that sha. Not chosen, for these two:
+    - `NoWarn` for CS0618. It silences the call sites; `WarningsNotAsErrors` keeps every one
+      printed by every build until the group goes.
+    - A downgrade outside a follow, or one without an issue. The follow's need is a crash
+      fix tonight, and the issue is what makes the debt someone's.
+    - Loading the plugins (`Assembly.LoadFrom` against the new API). That runs code, and a
+      plugin's static constructor is not ours to run on the box; metadata answers the
+      question without executing a line.
+    - Downloading the vendored binaries in `pnpm verify`. A verify never needs the network;
+      the recorded references are the same answer.
+    Not chosen (2026-10-24):
     - Following a minor by rules. A minor changes an API, and a human reads what.
     - A bump that edits one home. `check-pins` already refuses it; the verb makes the
       question moot.

@@ -785,8 +785,11 @@ pnpm game:follow --auto --env-file .env.production     # the timer's line (below
 the Metamod pair), `template-check` (`pnpm dathost:image --check --json` **before**
 anything moves, read by kind: below), `homes` (the Dockerfile `ARG`s with their shas, `Directory.Build.props`,
 `GAME_PINS`, the `docs/pins.md` rows rewritten from a template with the release's title
-and date, the row's history kept), `check-pins`, `verify`, `lane` (the lock, like every
-row; `--lock-token` inside somebody's hold), `cs2:build`, `cs2:canary` (the image on the
+and date, the row's history kept), `check-pins`, `plugins` (only when CounterStrikeSharp
+moves: the plugin build read by diagnostic, and the vendored binaries' recorded
+references against the new API; below), `verify`, `lane` (the lock, like every
+row; `--lock-token` inside somebody's hold), `cs2:build`, `compat` (every plugin in that
+image against the image's own CounterStrikeSharp; below), `cs2:canary` (the image on the
 dev node, inside the same hold; `--rows`, `--boots`), `dathost:image` and `--check` (the
 template), `canary` (`POST /v1/fleet/game/canary` on the orchestrator it is pointed at,
 the verdict waited for; `--hud` plays the hud canary too), `commit` (`chore(pins): …`, the
@@ -830,8 +833,10 @@ checks with `--image`, removes the tag, and stops only if it still cannot look.
 **What stops it, by name**, leaving the tree at the last green commit: a dirty tree, a
 lane held past `--lock-wait`, a sha that is not the release page's, a Metamod pair it
 cannot find or that the drop's binary refutes (above), a template with a hand on it or
-another tree's pins, a template it cannot check, a red `check-pins` or `verify`, a red
-dev-node canary, a red Dathost canary. When the template was refreshed and a later phase
+another tree's pins, a template it cannot check, a red `check-pins`, a plugin build red on
+anything but CS0618 (or on CS0618 with no GitHub token to open the issue a downgrade must
+name), a vendored plugin that no longer links (its record or the image), a red `verify`, a
+red dev-node canary, a red Dathost canary. When the template was refreshed and a later phase
 stopped, the verb says so: the template then carries pins the tree does not, and
 `pnpm cs2:build && pnpm dathost:image` from the tree puts the committed ones back. The
 verb never pushes: the loop or a human does, after reading the commit.
@@ -911,6 +916,92 @@ since:
   the assertion. `--keep` leaves the copy for a look. It does not run `dotnet`: a fictional
   CounterStrikeSharp cannot be restored from NuGet, which is that check doing its job, and
   `*.extended.test.ts` stays out (`pnpm game:rehearse` derives everything from `GAME_PINS`).
+
+**A deprecation waits; a removal stops (2026-11-26, the owner's).** `plugins/` builds with
+`-warnaserror`, so when CounterStrikeSharp 1.0.381 marked the untyped `ConVar` obsolete the
+crash fix of that night stopped at `verify` on CS0618 alone, a warning that cost a server
+nothing. Since then a bump that moves CounterStrikeSharp runs phase `plugins` before
+`verify`: `dotnet build plugins/EZPug.sln -warnaserror`, read diagnostic by diagnostic
+(`buildVerdict` in `scripts/game-follow.mjs`, each one once, though MSBuild prints it twice).
+
+- **Green**: on to the next step.
+- **Red on CS0618 and nothing else**: the follow finds or opens the tracking issue
+  `CS0618 under CounterStrikeSharp <version>: obsolete call sites to move`. The issue lists
+  every call site from the log, the version and upstream's own words: the `[Obsolete]`
+  messages, and the lines of the release notes that say obsolete or deprecated. The
+  follow then writes the one scoped downgrade into `plugins/Directory.Build.props`: a
+  `game:follow CS0618 downgrade` group holding
+  `<WarningsNotAsErrors>$(WarningsNotAsErrors);CS0618</WarningsNotAsErrors>`, whose
+  comment names the issue. It builds again (it must be green now), goes on, commits the
+  group with the pins and says so in the commit and on the build's issue. A run that stops
+  later puts the props back with the other homes, and says so on the tracking issue. The
+  next run of that version finds the issue by its title and opens no second one. No token
+  means no issue to name, so the follow stops instead of writing an anonymous downgrade.
+- **Red on anything else** (a CS0618 beside a CS1061 included): a stop that names the first
+  errors, exactly as `verify` would have stopped before.
+- **A downgrade already standing**: the build is green with CS0618 as warnings, and the
+  follow notes the count and comments the new sites on the downgrade's issue, once per
+  version.
+
+Outside a follow nothing changes: `pnpm verify` keeps CS0618 an error, because the
+group exists only once a follow has written it. While the group stands,
+`scripts/check-downgrades.mjs` (in `pnpm lint`) holds it to its issue. The group must
+be the follow's exact form, and nothing else in the solution's projects may downgrade a
+warning (`WarningsNotAsErrors`, a `NoWarn` of CS0618, `TreatWarningsAsErrors` false). The
+issue it names must be **open**: closing it with the group still there is red, so moving
+the call sites and deleting the group is the way to close it. That last question needs
+GitHub and a token (`EZPUG_IRON_GITHUB_TOKEN`, `GITHUB_TOKEN`, the checkout's `.env` or the
+box's `gh` login). Without one, or without the network, it prints "cannot check" and stays
+green.
+
+**The plugins we never compiled (`pnpm css:compat`, `plugins/EZPug.CssCompat`).**
+MatchZy-Enhanced, the retakes allocator and its PanoramaManager are release binaries the
+image downloads. cs2-retakes is source that builds against its own CounterStrikeSharp.API
+1.0.369. None of them is ever compiled against our pin, so an API a release removes or
+changes was found by a server failing to load the plugin. The tool reads an assembly's
+references into `CounterStrikeSharp.API` with System.Reflection.Metadata: every type, every
+member with its exact signature and its number of IL uses, and every type of the plugin
+that derives from or implements an API type. It resolves them against an API assembly the
+way the runtime binds. A reference that does not resolve is **red**: a type or member that
+is gone, a changed signature (the report says what the API has instead), a member no longer
+public, or an abstract member the plugin does not override. A reference to something
+`[Obsolete]` (its own, its property's or its type's) is a **warning**, counted per use.
+
+```sh
+pnpm css:compat                       # the recorded references against the pinned API (offline)
+pnpm css:compat --image               # every assembly in the built CS2 image against its own api/
+pnpm css:compat --api <dll> <path>…   # anything against anything
+pnpm css:compat --refresh             # re-record plugins/vendor/binary-refs.json (the network)
+```
+
+It runs in three places:
+
+- **`pnpm verify`, offline.** A binary's references are a pure function of its bytes, and
+  the bytes are pinned by the Dockerfile's sha (or `vendored.json`'s commit for
+  cs2-retakes). So `plugins/vendor/binary-refs.json` records them, and
+  `EZPug.CssCompat.Tests` judges the record against the `CounterStrikeSharp.API.dll` that
+  restore put beside the tests. That file is the props pin, byte for byte the release zip's
+  `api/` copy. `check-pins` holds every entry to its pin, and refuses a downloaded plugin
+  or a source tree outside `EZPug.sln` with no entry. So a bump of a vendored plugin is red
+  until `pnpm css:compat --refresh` runs in the same commit (`--refresh` is byte-stable:
+  the same pins give the same file).
+- **The follow's `plugins` phase.** The same record against the API the new build just
+  restored, before `verify`, so a removal stops by name rather than as "verify is red".
+- **The follow's `compat` phase**, after `cs2:build` and before any boot or template push:
+  every assembly under the image's `plugins/` and `shared/` against that image's own
+  `api/CounterStrikeSharp.API.dll` (the extraction `pnpm dathost:image` caches). The
+  binaries judged are the shipped ones, ours included. Red stops the follow with the
+  references named, and comments on the build's issue (an unattended run's is `runAuto`'s
+  one comment). "Could not check" is its own stop and is never called a removal. Obsolete
+  references go into the notes, and so into the commit and the issue comment.
+
+On 2026-11-26, against CounterStrikeSharp 1.0.381, MatchZy-Enhanced `1.4.32-ezpug.1`
+(built against 1.0.342) has 354 references, **0 unresolved** and 6 obsolete, 90 uses in all:
+`ConVar.Find` ×35, `GetPrimitiveValue<T>` ×33, `SetValue<T>` ×16, `StringValue` ×4 and
+`Type` ×2, all "Use ConVar<T> instead". The allocator has 3 obsolete uses. PanoramaManager,
+cs2-retakes and WeaponPaints have none. The allocator's zip carries its own
+`CounterStrikeSharp.API.dll` (1.0.373) beside the plugin; the tool skips it as a copy of
+the API, because the host's is the one that loads.
 
 ### When a provider dies on a Saturday
 
@@ -1020,7 +1111,11 @@ sees it, or a verified pass.
    brought to the build, eight boots, the lane's rows) and by the Dathost canary, pushed
    onto the template and committed as `chore(pins): …`. If the dev node cannot reach the
    build, the follow goes onto the template alone and says so. Nothing is pushed to git;
-   the commit waits for the loop or a human.
+   the commit waits for the loop or a human. Two things no longer stop it and one now does
+   ("A deprecation waits; a removal stops", under `pnpm game:follow`). An API the release
+   marks obsolete is a CS0618 downgrade with its own tracking issue, not a red verify. A
+   vendored plugin that no longer links against the release (`compat`) stops before a
+   single boot, by name.
 
 What to read first: the build's issue on GitHub, or
 
@@ -1038,7 +1133,16 @@ curl -sS https://gs.ezpug.com/v1/fleet/game -H "authorization: Bearer $FLEET_KEY
    verb's phases and stops are the same as an unattended run's.
 2. **A MatchZy-Enhanced rebase.** Our fork follows upstream MatchZy by hand ("MatchZy-Enhanced,
    our fork", under the CS2 image). No timer touches it.
-3. **A look at a client.** No canary has a human in it. Before an evening that uses the
+3. **The tracking issue of a CS0618 downgrade.** The follow went on, so tonight is fine.
+   Move the call sites the issue lists (for `ConVar`, `ConVar<T>`, as `EngineCvars` did on
+   2026-11-26), delete the `game:follow CS0618 downgrade` group, then close the issue.
+   Closing it first turns `pnpm verify` red.
+4. **A plugin that no longer links.** `compat` (or `plugins`) red means a vendored binary
+   calls something the new CounterStrikeSharp removed or changed, and a server would fail
+   to load it. Nothing shipped. The cure is a plugin built against the new API: our
+   MatchZy fork rebuilt from its tag, an upstream release of the allocator, a re-vendored
+   cs2-retakes. Then `pnpm css:compat --refresh`, and the follow by hand.
+5. **A look at a client.** No canary has a human in it. Before an evening that uses the
    HUD, somebody joins one server and looks: the drill's step 3 and the look list in
    `docs/hud.md`. What a canary cannot see is written down in `ralph/OPEN-POINTS.md` §14.
 
