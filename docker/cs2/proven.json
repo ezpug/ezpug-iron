@@ -1,14 +1,19 @@
 {
-  "build": "1.41.9.2",
-  "hud": true,
+  "build": "1.42.0.1",
+  "hud": false,
   "pins": {
-    "counterStrikeSharp": "1.0.378",
+    "counterStrikeSharp": "1.0.381",
     "metamod": "2.0.0-git1483",
-    "multiAddonManager": "1.7.1",
-    "matchzy": "1.4.32-ezpug.1"
+    "multiAddonManager": "1.7.5",
+    "matchzy": "1.4.32-ezpug.2"
   },
-  "rows": { "retakes": "green", "pug-2v1": "green", "hud-on": "green" },
+  "rows": {
+    "retakes": "green",
+    "pug-2v1": "green",
+    "mixed-pug": "green",
+    "pause": "green"
+  },
   "boots": 8,
-  "image": "24be188",
-  "at": "2026-10-24T18:32:00.000Z"
+  "image": "d6c79cc",
+  "at": "2026-11-26T20:19:36.332Z"
 }
