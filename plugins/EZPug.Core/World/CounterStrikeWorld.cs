@@ -970,34 +970,17 @@ public sealed class CounterStrikeWorld : IGameWorld
 
     public void ExecCommand(string line) => Server.ExecuteCommand(line);
 
+    /// <summary>The cvar's value as text (<see cref="EngineCvars.Format(ConVarBase)"/>); <c>null</c> when the engine has no such cvar, its type has no text form, or reading it throws.</summary>
     public string? GetCvar(string name)
     {
-        // CounterStrikeSharp 1.0.381 marks the untyped ConVar obsolete in favour of ConVar<T>; a
-        // lookup by name whose type is only known at run time still needs it (CS2 1.42.0.1 hotfix).
-#pragma warning disable CS0618
-        var cvar = ConVar.Find(name);
-#pragma warning restore CS0618
-        if (cvar is null)
+        if (EngineCvars.Find(name) is not { } cvar)
         {
             return null;
         }
 
         try
         {
-            return cvar.Type switch
-            {
-                ConVarType.Bool => cvar.GetPrimitiveValue<bool>() ? "1" : "0",
-                ConVarType.Int16 => cvar.GetPrimitiveValue<short>().ToString(System.Globalization.CultureInfo.InvariantCulture),
-                ConVarType.UInt16 => cvar.GetPrimitiveValue<ushort>().ToString(System.Globalization.CultureInfo.InvariantCulture),
-                ConVarType.Int32 => cvar.GetPrimitiveValue<int>().ToString(System.Globalization.CultureInfo.InvariantCulture),
-                ConVarType.UInt32 => cvar.GetPrimitiveValue<uint>().ToString(System.Globalization.CultureInfo.InvariantCulture),
-                ConVarType.Int64 => cvar.GetPrimitiveValue<long>().ToString(System.Globalization.CultureInfo.InvariantCulture),
-                ConVarType.UInt64 => cvar.GetPrimitiveValue<ulong>().ToString(System.Globalization.CultureInfo.InvariantCulture),
-                ConVarType.Float32 => cvar.GetPrimitiveValue<float>().ToString(System.Globalization.CultureInfo.InvariantCulture),
-                ConVarType.Float64 => cvar.GetPrimitiveValue<double>().ToString(System.Globalization.CultureInfo.InvariantCulture),
-                ConVarType.String => cvar.StringValue,
-                _ => null,
-            };
+            return EngineCvars.Format(cvar);
         }
         catch (Exception error)
         {
