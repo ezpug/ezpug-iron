@@ -91,6 +91,18 @@ assembly cannot; cs2-retakes and its allocator had already moved themselves.
 The four downloaded plugin artifacts each carry a SHA-256 beside their version; refreshing
 one is `curl -fsSL <url> | sha256sum`.
 
+**What they ask of CounterStrikeSharp is recorded too** (decision 39 as amended
+2026-11-26). None of MatchZy-Enhanced, the allocator (with its PanoramaManager) or
+cs2-retakes is compiled against the `Directory.Build.props` pin, so
+`plugins/vendor/binary-refs.json` records every type and member reference each one
+makes into `CounterStrikeSharp.API`, read off the pinned bytes. `pnpm verify`
+(`EZPug.CssCompat.Tests`) resolves the record against the pinned API, offline, and
+`pnpm game:follow` resolves the image's real binaries against a new one before anything
+ships (`docs/operations.md`, "The plugins we never compiled"). `check-pins` holds each
+entry to the sha or commit above. **A bump of any of them is the pin, the row and
+`pnpm css:compat --refresh`, in one commit.** A new downloaded plugin also needs its
+line in `VENDORED_RELEASES` (`scripts/css-compat.mjs`), or `check-pins` refuses it.
+
 A vendored *source* tree has a second home, `plugins/vendor/vendored.json` (repo, tag,
 commit, and the line of source that carries the version) — that file is what
 `scripts/check-pins.mjs` reads, and it checks the version against the source itself, not

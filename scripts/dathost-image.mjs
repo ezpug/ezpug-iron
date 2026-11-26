@@ -73,7 +73,7 @@ export const DATHOST_API_BASE_URL = 'https://dathost.net/api/0.1'
 export const DEFAULT_LOCATION = 'dusseldorf'
 
 /** Where the CS2 image stages the tree its entrypoint overlays onto `game/csgo`. */
-const IMAGE_TREE_DIR = '/opt/ezpug'
+export const IMAGE_TREE_DIR = '/opt/ezpug'
 
 /** The image the tree is taken out of, unless `EZPUG_IRON_CS2_IMAGE` says otherwise. */
 const DEFAULT_IMAGE = 'ghcr.io/ezpug/ezpug-iron/cs2:dev'
@@ -284,7 +284,7 @@ export function readPins(dockerfile) {
  * The extraction is cached per image id, because 515 files out of a 165 MB
  * image is a few seconds nobody needs to spend twice.
  */
-function extractTree(image, say) {
+export function extractTree(image, say) {
   const inspect = spawnSync('docker', ['image', 'inspect', '--format', '{{.Id}}', image], {
     encoding: 'utf8',
   })

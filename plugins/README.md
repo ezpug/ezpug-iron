@@ -14,7 +14,8 @@ how to install them by hand. `docs/decisions.md` 5, 16 and 19 are the why.
 | `EZPug.Core` | the CounterStrikeSharp shell: the world and the game-thread clock over the engine, the sidecar, the link, the gamemode loader, the console commands |
 | `EZPug.PowerupDm` | the shipped SDK gamemode (PRD-02 T26): `powerup-dm`'s class, its CounterStrikeSharp shell and its resx pair. Installed under `plugins/disabled/`, hot-loaded for the match whose manifest names it |
 | `vendor/WeaponPaints` | the data-layer fork of cs2-WeaponPaints (PRD-02 T28, decision 20): upstream's plugin with `ILoadoutSource` where MySQL was, every patch in `vendor/WeaponPaints/PATCHES.md`. The one vendored tree in `EZPug.sln` |
-| `EZPug.Sdk.Tests`, `EZPug.Core.Tests`, `EZPug.PowerupDm.Tests`, `WeaponPaints.Tests` | xunit; run by `pnpm verify` (`dotnet build -warnaserror` + `dotnet test` over `EZPug.sln`) |
+| `EZPug.CssCompat` | a console tool, never on a server: reads an assembly's references into `CounterStrikeSharp.API` (System.Reflection.Metadata, nothing loaded) and resolves them against an API assembly — red when one no longer resolves, a counted warning when it is `[Obsolete]`. `pnpm css:compat` runs it; `docs/operations.md` ("The plugins we never compiled") says where |
+| `EZPug.Sdk.Tests`, `EZPug.Core.Tests`, `EZPug.PowerupDm.Tests`, `WeaponPaints.Tests`, `EZPug.CssCompat.Tests` | xunit; run by `pnpm verify` (`dotnet build -warnaserror` + `dotnet test` over `EZPug.sln`). `EZPug.CssCompat.Tests` also judges `vendor/binary-refs.json` against the restored pin |
 
 Everything builds against the CounterStrikeSharp.API version pinned in
 `Directory.Build.props` (`docs/pins.md` has the row); the .NET SDK is `global.json`'s.

@@ -9,6 +9,7 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { RECORD, recordProblems } from './css-compat.mjs'
 import { IMAGES, REGISTRY } from './release-image.mjs'
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -202,6 +203,20 @@ for (const plugin of vendored.plugins) {
         `${plugin.directory} is vendored at (plugins/vendor/vendored.json)`,
     )
 }
+
+// The vendored binaries' recorded references (decision 39 as amended 2026-11-26):
+// `pnpm verify` judges the record, not the binary, against the pinned API, so a
+// record read off other bytes than the ones the image ships proves nothing. Each
+// entry must be the Dockerfile's sha or vendored.json's commit, and every plugin
+// the image downloads or builds outside EZPug.sln must have one.
+problems.push(
+  ...recordProblems({
+    record: JSON.parse(read(RECORD)),
+    dockerfile: cs2Image,
+    vendored,
+    solution: read('plugins/EZPug.sln'),
+  }),
+)
 
 if (problems.length > 0) {
   console.error('check-pins: docs/pins.md disagrees with the files a build reads')

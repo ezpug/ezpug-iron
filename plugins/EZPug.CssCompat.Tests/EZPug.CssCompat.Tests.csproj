@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The binary-compat check under xunit (decision 39 as amended 2026-11-26): fixture
+    assemblies written with MetadataBuilder (a plugin that calls a member the API does not
+    have must be red, an [Obsolete] one a counted warning, an interface member nobody
+    implements red), and the recorded references of every vendored binary
+    (`plugins/vendor/binary-refs.json`) resolved against the CounterStrikeSharp.API this
+    tree pins. The PackageReference is that pin, so the assembly judged is the one restore
+    put beside the tests: byte for byte the release zip's `api/` copy.
+  -->
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
+    <PackageReference Include="CounterStrikeSharp.API" Version="$(CounterStrikeSharpApiVersion)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../EZPug.CssCompat/EZPug.CssCompat.csproj" />
+  </ItemGroup>
+</Project>

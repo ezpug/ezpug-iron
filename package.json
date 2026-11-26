@@ -29,6 +29,7 @@
     "cs2:canary": "node scripts/cs2-canary.mjs",
     "game:follow": "node scripts/game-follow.mjs",
     "pins:drill": "node scripts/pins-drill.mjs",
+    "css:compat": "node scripts/css-compat.mjs",
     "game:rehearse": "EZPUG_IRON_DATABASE_TESTS=required pnpm --filter @ezpug/orchestrator exec vitest run src/game.extended.test.ts",
     "iron": "pnpm --filter @ezpug/cli start",
     "node": "pnpm --filter @ezpug/node start",

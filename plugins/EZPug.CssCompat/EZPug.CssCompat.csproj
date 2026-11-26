@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    **Does a plugin we never compiled still link against this CounterStrikeSharp?**
+    (decision 39 as amended 2026-11-26.) The prebuilt plugins the CS2 image carries
+    (MatchZy-Enhanced, the retakes allocator and PanoramaManager, and cs2-retakes, which is
+    source but builds against its own older API) are never compiled against our pin, so an
+    API a release removes or changes is found when a server fails to load them. This tool
+    reads each assembly's type and member references into `CounterStrikeSharp.API` with
+    System.Reflection.Metadata (nothing is loaded, nothing runs) and resolves them against
+    an API assembly: a reference that does not resolve is red, a reference to an
+    `[Obsolete]` member is a warning with its count. `scripts/css-compat.mjs` is how a human
+    and `pnpm game:follow` run it; `EZPug.CssCompat.Tests` runs it on every verify against
+    `plugins/vendor/binary-refs.json` and the restored pin.
+
+    It references no CounterStrikeSharp package on purpose: the API it judges is a file it is
+    handed, never the one it was built with.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>EZPug.CssCompat</RootNamespace>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="EZPug.CssCompat.Tests" />
+  </ItemGroup>
+</Project>
